@@ -54,6 +54,36 @@ def apply_column_offset(image) -> np.ndarray:
     return img - (col_mean - img.mean())
 
 
+def apply_residual_stripes(image, sigma: float = 3.0, row_bands: int = 4) -> np.ndarray:
+    """Remove high-frequency column FPN while keeping large-scale scene structure.
+
+    A full column-mean subtraction also dims a real vertical object (a radiator,
+    a doorway). This instead subtracts only the high-pass part of each band's
+    column means: a smoothed copy of those means is treated as scene content.
+    """
+    img = np.asarray(image, dtype=np.float64)
+    if img.ndim != 2:
+        raise ValueError("expected a 2-D image")
+    sigma = max(float(sigma), 0.5)
+    radius = max(1, int(np.ceil(3.0 * sigma)))
+    x = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-(x * x) / (2.0 * sigma * sigma))
+    kernel = kernel / kernel.sum()
+    bands = int(max(1, row_bands))
+    out = img.copy()
+    rows = img.shape[0]
+    for b in range(bands):
+        r0 = int(round(b * rows / bands))
+        r1 = int(round((b + 1) * rows / bands))
+        if r1 <= r0:
+            continue
+        col = out[r0:r1].mean(axis=0)
+        padded = np.pad(col, radius, mode="edge")
+        smooth = np.convolve(padded, kernel, mode="valid")
+        out[r0:r1] = out[r0:r1] - (col - smooth)
+    return out
+
+
 def find_bad_pixels(
     stack: np.ndarray,
     std_ratio: float = 0.18,

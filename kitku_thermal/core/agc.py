@@ -1,4 +1,4 @@
-"""Histogram-based AGC and a light unsharp detail boost."""
+"""Histogram-based AGC and a cored unsharp detail boost."""
 
 from __future__ import annotations
 
@@ -8,30 +8,69 @@ from kitku_thermal.core.contrast import percentile_limits, scale_to_u8
 from kitku_thermal.core.denoise import gaussian_blur
 
 
-def unsharp(image: np.ndarray, amount: float = 0.55, sigma: float = 1.1) -> np.ndarray:
-    """I + amount * (I - blur(I)). Amount 0 leaves the image unchanged."""
+def unsharp(
+    image: np.ndarray,
+    amount: float = 0.45,
+    sigma: float = 1.6,
+    core: float = 0.0,
+) -> np.ndarray:
+    """I + amount * (I - blur(I)), with optional soft coring of small detail.
+
+    Coring shrinks coefficients below `core` so grain is not sharpened.
+    Amount 0 leaves the image unchanged.
+    """
     img = np.asarray(image, dtype=np.float64)
     if amount <= 0:
         return img
     blur = gaussian_blur(img, sigma=sigma)
-    return img + float(amount) * (img - blur)
+    detail = img - blur
+    if core > 0:
+        core = float(core)
+        gate = (detail * detail) / (detail * detail + core * core)
+        detail = detail * gate
+    return img + float(amount) * detail
+
+
+def _soft_window(values: np.ndarray, lo: float, hi: float, knee: float) -> np.ndarray:
+    """Clip the floor at `lo` and compress the upper tail toward `hi`."""
+    out = np.asarray(values, dtype=np.float64).copy()
+    out = np.maximum(out, lo)
+    if hi <= lo:
+        return out
+    knee = float(knee)
+    if knee >= 1.0:
+        return np.minimum(out, hi)
+    knee = min(max(knee, 0.5), 0.999)
+    k = lo + knee * (hi - lo)
+    span = max(hi - k, 1e-6)
+    over = out > k
+    if np.any(over):
+        t = (out[over] - k) / span
+        out[over] = k + span * (t / (1.0 + t))
+    return out
 
 
 def plateau_equalize(
     image: np.ndarray,
-    bins: int = 256,
-    plateau: float = 0.008,
+    bins: int = 512,
+    plateau: float = 0.0035,
     p_low: float = 0.5,
-    p_high: float = 99.5,
+    p_high: float = 99.9,
+    gamma: float = 0.9,
+    headroom: float = 0.04,
+    knee: float = 0.92,
 ) -> tuple[np.ndarray, float, float]:
-    """Plateau histogram equalisation to uint8, after a light percentile window.
+    """Plateau histogram equalisation to uint8, with highlight headroom.
 
     Each histogram bin is clipped to `plateau * N` counts so a large uniform
-    region cannot steal the whole tone curve (the usual thermal-camera AGC).
+    region cannot steal the whole tone curve. A soft knee compresses the
+    hottest tail instead of clipping it to white, the CDF is mapped into
+    `[headroom, 1-headroom]`, and `gamma` redistributes midtones (`gamma` < 1
+    lifts them). `gamma` of 1 and `headroom` of 0 recover a plain mapping.
     """
     values = np.asarray(image, dtype=np.float64)
     lo, hi = percentile_limits(values, p_low, p_high)
-    windowed = np.clip(values, lo, hi)
+    windowed = _soft_window(values, lo, hi, knee)
     hist, edges = np.histogram(windowed, bins=int(bins), range=(lo, hi))
     cap = max(1.0, float(plateau) * float(windowed.size))
     clipped = np.minimum(hist.astype(np.float64), cap)
@@ -46,5 +85,10 @@ def plateau_equalize(
     cdf = cdf / total
     centres = 0.5 * (edges[:-1] + edges[1:])
     mapped = np.interp(windowed.reshape(-1), centres, cdf)
+    room = min(max(float(headroom), 0.0), 0.2)
+    mapped = room + mapped * (1.0 - 2.0 * room)
+    gamma = float(gamma) if gamma > 1e-6 else 1.0
+    if abs(gamma - 1.0) > 1e-6:
+        mapped = np.power(np.clip(mapped, 0.0, 1.0), gamma)
     gray = np.clip(np.rint(mapped * 255.0), 0, 255).astype(np.uint8).reshape(values.shape)
     return gray, lo, hi

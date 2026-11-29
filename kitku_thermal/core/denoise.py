@@ -8,9 +8,9 @@ import numpy as np
 def temporal_step(
     previous: np.ndarray,
     current: np.ndarray,
-    sigma: float = 18.0,
-    w_min: float = 0.18,
-    w_max: float = 0.92,
+    sigma: float = 22.0,
+    w_min: float = 0.05,
+    w_max: float = 0.88,
 ) -> np.ndarray:
     """Recursive blend: more current-frame weight where the pixel changed a lot."""
     prev = np.asarray(previous, dtype=np.float64)
@@ -47,6 +47,74 @@ def gaussian_blur(image: np.ndarray, sigma: float = 1.2, radius: int | None = No
     return out
 
 
+def box_filter(image: np.ndarray, radius: int) -> np.ndarray:
+    """Uniform box mean using a summed-area table."""
+    img = np.asarray(image, dtype=np.float64)
+    radius = int(radius)
+    if radius <= 0:
+        return img.copy()
+    pad = np.pad(img, radius, mode="edge")
+    integ = np.zeros((pad.shape[0] + 1, pad.shape[1] + 1), dtype=np.float64)
+    integ[1:, 1:] = np.cumsum(np.cumsum(pad, axis=0), axis=1)
+    side = 2 * radius + 1
+    area = float(side * side)
+    return (integ[side:, side:] - integ[:-side, side:] - integ[side:, :-side] + integ[:-side, :-side]) / area
+
+
+def guided(
+    image: np.ndarray,
+    radius: int = 3,
+    eps: float = 80.0,
+    guide: np.ndarray | None = None,
+) -> np.ndarray:
+    """Edge-preserving guided filter. The guide defaults to the image itself."""
+    pixels = np.asarray(image, dtype=np.float64)
+    guide_img = pixels if guide is None else np.asarray(guide, dtype=np.float64)
+    if guide_img.shape != pixels.shape:
+        raise ValueError("guide and image must have the same shape")
+    radius = int(max(1, radius))
+    eps = float(max(eps, 1e-8))
+    mean_g = box_filter(guide_img, radius)
+    mean_p = box_filter(pixels, radius)
+    corr_g = box_filter(guide_img * guide_img, radius)
+    corr_gp = box_filter(guide_img * pixels, radius)
+    var_g = np.maximum(corr_g - mean_g * mean_g, 0.0)
+    cov_gp = corr_gp - mean_g * mean_p
+    a = cov_gp / (var_g + eps)
+    b = mean_p - a * mean_g
+    return box_filter(a, radius) * guide_img + box_filter(b, radius)
+
+
+def nlm(
+    image: np.ndarray,
+    strength: float = 16.0,
+    patch_radius: int = 1,
+    search_radius: int = 3,
+) -> np.ndarray:
+    """Non-local means, with patch distances from a box filter on each shift."""
+    img = np.asarray(image, dtype=np.float64)
+    strength = max(float(strength), 1e-6)
+    patch_radius = int(max(0, patch_radius))
+    search_radius = int(max(1, search_radius))
+    inv = -1.0 / (strength * strength)
+    rows, cols = img.shape
+    pad = np.pad(img, search_radius, mode="edge")
+    centre = pad[search_radius : search_radius + rows, search_radius : search_radius + cols]
+    acc = np.zeros_like(img)
+    weight = np.zeros_like(img)
+    for dy in range(-search_radius, search_radius + 1):
+        for dx in range(-search_radius, search_radius + 1):
+            sample = pad[
+                search_radius + dy : search_radius + dy + rows,
+                search_radius + dx : search_radius + dx + cols,
+            ]
+            dist2 = box_filter((centre - sample) ** 2, patch_radius)
+            w = np.exp(dist2 * inv)
+            acc += w * sample
+            weight += w
+    return acc / np.maximum(weight, 1e-12)
+
+
 def bilateral(
     image: np.ndarray,
     spatial_sigma: float = 1.4,
@@ -75,3 +143,29 @@ def bilateral(
             acc += w * sample
             weight += w
     return acc / np.maximum(weight, 1e-12)
+
+
+def spatial_denoise(image: np.ndarray, method: str = "guided", **kwargs) -> np.ndarray:
+    """Dispatch to a named spatial filter."""
+    name = (method or "guided").strip().lower()
+    if name == "guided":
+        return guided(
+            image,
+            radius=int(kwargs.get("radius", 3)),
+            eps=float(kwargs.get("eps", 80.0)),
+        )
+    if name in {"nlm", "nlmeans", "nl-means"}:
+        return nlm(
+            image,
+            strength=float(kwargs.get("strength", kwargs.get("range_sigma", 16.0))),
+            patch_radius=int(kwargs.get("patch_radius", 1)),
+            search_radius=int(kwargs.get("search_radius", 3)),
+        )
+    if name == "bilateral":
+        return bilateral(
+            image,
+            spatial_sigma=float(kwargs.get("spatial_sigma", 1.4)),
+            range_sigma=float(kwargs.get("range_sigma", 14.0)),
+            radius=int(kwargs.get("radius", 2)),
+        )
+    raise ValueError(f"unknown spatial denoise method: {method!r}")

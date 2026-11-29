@@ -65,12 +65,23 @@ Each bad pixel in a corrected frame is replaced by the median of its valid
 
 ### Residual column-offset
 
-After the offset map, remaining vertical stripes are reduced by:
+A full subtraction of each column mean also dims a real vertical object
+(a radiator, a doorway). The older path still does that:
 
 ```
 for each column c:
     I''[row, c] = I'[row, c] - (mean(I'[:, c]) - mean(I'))
 ```
+
+The default path instead splits the image into a few row bands and, in
+each band, subtracts only the high-pass part of the column means: the
+column-mean curve is smoothed with a short Gaussian, and only
+`mean - smooth(mean)` is removed. Large-scale horizontal structure stays;
+narrow fixed-pattern stripes are reduced.
+
+The shutter stack used to build the offset map is averaged over about
+32 frames held for around 1.8 s, so temporal noise is less likely to
+freeze into the map.
 
 ### Periodic and drift-triggered recals
 
@@ -104,20 +115,40 @@ When a pixel is almost unchanged, `w` is small and the history is trusted.
 When it jumps (motion or a real thermal change), `w` moves toward `w_max`
 so the new value is kept.
 
+When the scene is almost still, the default path uses a smaller `w_min`
+(around 0.05) so static grain is averaged more strongly, while a jump still
+moves `w` toward `w_max`.
+
 ### Edge-preserving spatial filter
 
-A small-radius bilateral filter: neighbours are weighted by spatial distance
-and by how close their value is to the centre pixel. Edges (large range
-differences) get little mixing; flat regions are smoothed.
+The default path uses a guided filter: a local linear model `a * I + b` is
+fitted in a box window of the image (which is also the guide), with a
+regularisation `eps` so that flat, noisy regions are averaged and sharp
+thermal edges keep their slope. A non-local-means variant (patch distances
+from a box filter on each shift inside a small search window) is also
+available. The earlier path used a small-radius bilateral filter:
+neighbours weighted by spatial distance and by how close their value is to
+the centre pixel.
 
 ## Display contrast (AGC)
 
-A light percentile window (default 0.5 to 99.5) rejects a few outliers.
-Inside that window a plateau histogram equalisation is used: the histogram is
-built, each bin is clipped to `plateau * N` counts, leftover counts are
-spread evenly, and the cumulative distribution maps the window to 8-bit
-gray. The clip stops a large uniform area from stealing the whole tone
-curve.
+A light percentile window (default 0.5 to 99.9) rejects a few outliers.
+The upper tail is compressed with a soft knee rather than clipped to the
+hottest display value, so a compact hot object is not blown to white.
+Inside that window a plateau histogram equalisation is used: the histogram
+is built (512 bins by default), each bin is clipped to `plateau * N` counts
+(a tighter plateau than the earlier path, so a large wall cannot steal the
+curve), leftover counts are spread evenly, and the cumulative distribution
+is mapped into 8-bit gray with a small headroom at both ends and a gamma
+slightly below 1 to lift midtones.
+
+Detail enhancement, when enabled, is an unsharp mask applied to the already
+denoised image, with soft coring so coefficients smaller than a count
+threshold (grain) are not boosted.
+
+The float image is then enlarged (bicubic, typically 4x) and only after
+that is the tone curve and the colour palette applied, so the palette is
+sampled at display resolution rather than stretched from 256 x 192.
 
 The Stage 1 path (simple 1st/99th percentile stretch) remains available.
 
@@ -174,10 +205,14 @@ The on-screen minimum, maximum and centre in degrees are labelled
 "approx C" whenever this model is used. They are not a substitute for a
 calibrated thermometer.
 
-A second known-temperature object in the scene (for example a surface
-checked with a contact probe, ice water, or a black-body) would give a
-second `(I, T)` point and make `G` a measured number rather than an
-estimate from two shutter events.
+Known-temperature points can also be recorded against a region of the
+NUC-corrected image (an ellipse inscribed in a fraction of the 256 x 192
+frame). One such point sets `(I_ref, T_ref)` but does not determine `G`.
+A second known-temperature object in the scene (for example a hot radiator
+with the valve open, a surface checked with a contact probe, ice water, or
+a black-body) gives a second `(I, T)` point and makes `G` a measured
+number. The housing-temperature word at metadata row 193, column 1 is
+stored with each point for later study; it is not used as `T_ref`.
 
 ## Centre, min and max
 

@@ -2,7 +2,7 @@
 
 Desktop viewer and processing core for the Xinfrared / InfiRay T2S+ USB
 thermal camera. Live view, palettes, V2 non-uniformity correction, denoise, plateau AGC
-and approximate Celsius readings from shutter metadata.
+improved denoise and AGC, and approximate Celsius readings from calibration points.
 
 ## Layout
 
@@ -46,6 +46,17 @@ repeats on an interval (default 30 s, `--nuc-interval`) or when residual
 column striping grows. Press `c` to force a new shutter NUC at any time.
 Celsius readings, when a shutter count anchor is available, are labelled
 approximate until two known-temperature points are provided.
+
+The default processing path is Stage 3 (guided spatial denoise, stronger
+static temporal averaging, residual stripe removal, highlight-safe AGC,
+and upscaling before the palette). `--stage2` and `--stage1` select the
+earlier paths.
+
+A known-temperature point is captured with:
+
+```
+python -m kitku_thermal.viewer.desktop --cal-point 1 --cal-celsius 21.3 --cal-roi 0.32,0.50,0.28,0.46 --cal-file calibration.json
+```
 
 `--stage1` uses the simpler processing path from the first release.
 

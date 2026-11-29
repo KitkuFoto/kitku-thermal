@@ -8,8 +8,8 @@ import numpy as np
 
 from kitku_thermal.core.agc import plateau_equalize, unsharp
 from kitku_thermal.core.contrast import scale_to_u8
-from kitku_thermal.core.denoise import bilateral, temporal_step
-from kitku_thermal.core.nuc import NucReference, correct
+from kitku_thermal.core.denoise import spatial_denoise, temporal_step
+from kitku_thermal.core.nuc import NucReference, apply_residual_stripes, correct
 from kitku_thermal.core.palettes import apply_palette
 from kitku_thermal.core.radiometry import Radiometry
 from kitku_thermal.core.resize import resize
@@ -34,20 +34,36 @@ class RenderResult:
 @dataclass
 class RenderOptions:
     column_offset: bool = True
+    residual_stripe: bool = False
+    residual_stripe_sigma: float = 3.0
+    residual_stripe_bands: int = 4
     replace_bad: bool = True
     apply_nuc: bool = True
     temporal: bool = True
     spatial: bool = True
+    spatial_method: str = "bilateral"
     enhance: float = 0.5
+    enhance_sigma: float = 1.1
+    enhance_core: float = 0.0
     agc: str = "plateau"
+    agc_plateau: float = 0.008
+    agc_gamma: float = 1.0
+    agc_headroom: float = 0.0
+    agc_knee: float = 1.0
+    agc_bins: int = 256
     palette: str = "ironbow"
     low: float = 1.0
     high: float = 99.0
     temporal_sigma: float = 18.0
+    temporal_w_min: float = 0.18
+    temporal_w_max: float = 0.92
     spatial_range: float = 12.0
     spatial_sigma: float = 1.4
+    spatial_radius: int = 2
+    spatial_eps: float = 80.0
     scale: int = 1
     upscale_method: str = "bicubic"
+    upscale_before_palette: bool = False
 
 
 def render_rgb(
@@ -68,7 +84,9 @@ def render_rgb(
 
     `values` are the NUC-corrected (and optionally denoised) counts used for
     min/max/centre and for the Celsius conversion. Display tone-mapping does
-    not change those readings.
+    not change those readings. When `upscale_before_palette` is set, the
+    float image is enlarged first so the palette is applied at display
+    resolution.
     """
     opts = options or RenderOptions(
         column_offset=column_offset,
@@ -93,19 +111,55 @@ def render_rgb(
         )
     else:
         values = image
+    if opts.residual_stripe:
+        values = apply_residual_stripes(
+            values,
+            sigma=opts.residual_stripe_sigma,
+            row_bands=opts.residual_stripe_bands,
+        )
     if opts.temporal and previous is not None and previous.shape == values.shape:
-        values = temporal_step(previous, values, sigma=opts.temporal_sigma)
+        values = temporal_step(
+            previous,
+            values,
+            sigma=opts.temporal_sigma,
+            w_min=opts.temporal_w_min,
+            w_max=opts.temporal_w_max,
+        )
     if opts.spatial:
-        values = bilateral(values, spatial_sigma=opts.spatial_sigma, range_sigma=opts.spatial_range)
+        values = spatial_denoise(
+            values,
+            method=opts.spatial_method,
+            spatial_sigma=opts.spatial_sigma,
+            range_sigma=opts.spatial_range,
+            radius=opts.spatial_radius,
+            eps=opts.spatial_eps,
+            strength=opts.spatial_range,
+        )
     display = values
     if opts.enhance > 0:
-        display = unsharp(display, amount=opts.enhance)
+        display = unsharp(
+            display,
+            amount=opts.enhance,
+            sigma=opts.enhance_sigma,
+            core=opts.enhance_core,
+        )
+    if opts.upscale_before_palette and opts.scale and opts.scale > 1:
+        display = resize(display, opts.scale, method=opts.upscale_method)
     agc = (opts.agc or "percentile").lower()
     if agc == "plateau":
-        gray, lo, hi = plateau_equalize(display, p_low=opts.low, p_high=opts.high)
+        gray, lo, hi = plateau_equalize(
+            display,
+            bins=opts.agc_bins,
+            plateau=opts.agc_plateau,
+            p_low=opts.low,
+            p_high=opts.high,
+            gamma=opts.agc_gamma,
+            headroom=opts.agc_headroom,
+            knee=opts.agc_knee,
+        )
     else:
         gray, lo, hi = scale_to_u8(display, low=opts.low, high=opts.high)
-    if opts.scale and opts.scale > 1:
+    if (not opts.upscale_before_palette) and opts.scale and opts.scale > 1:
         gray = resize(gray, opts.scale, method=opts.upscale_method)
     rgb = apply_palette(gray, opts.palette)
     rows, cols = values.shape

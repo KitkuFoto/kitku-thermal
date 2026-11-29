@@ -11,17 +11,34 @@ from pathlib import Path
 
 import numpy as np
 
+from kitku_thermal.core.calibration import (
+    apply_to_radiometry,
+    ellipse_mask,
+    load_calibration,
+    parse_roi_fractions,
+    roi_bounds,
+    roi_stats,
+    save_calibration,
+    upsert_point,
+)
 from kitku_thermal.core.frame import IMAGE_ROWS, ParsedFrame, parse_frame
-from kitku_thermal.core.meta import parse_meta
-from kitku_thermal.core.nuc import AutoNucConfig, NucReference, build_nuc_reference, nuc_due
+from kitku_thermal.core.meta import as_deci_celsius, parse_meta
+from kitku_thermal.core.nuc import (
+    AutoNucConfig,
+    NucReference,
+    apply_residual_stripes,
+    build_nuc_reference,
+    correct,
+    nuc_due,
+)
 from kitku_thermal.core.palettes import PALETTE_NAMES
 from kitku_thermal.core.radiometry import Radiometry, pick_body_temperature
 from kitku_thermal.core.render import RenderOptions, RenderResult, render_rgb
 
 WINDOW_NAME = "kitku_thermal"
 DEFAULT_SCALE = 4
-SHUTTER_HOLD_S = 1.2
-SHUTTER_FRAMES = 12
+SHUTTER_HOLD_S = 1.8
+SHUTTER_FRAMES = 32
 CALIBRATE_OPEN_FRAMES = 8
 
 
@@ -47,16 +64,74 @@ def stage1_options(palette: str, scale: int) -> RenderOptions:
 def stage2_options(palette: str, scale: int) -> RenderOptions:
     return RenderOptions(
         column_offset=True,
+        residual_stripe=False,
         replace_bad=True,
         apply_nuc=True,
         temporal=True,
         spatial=True,
+        spatial_method="bilateral",
         enhance=0.5,
+        enhance_sigma=1.1,
+        enhance_core=0.0,
         agc="plateau",
+        agc_plateau=0.008,
+        agc_gamma=1.0,
+        agc_headroom=0.0,
+        agc_knee=1.0,
+        agc_bins=256,
         palette=palette,
+        low=1.0,
+        high=99.0,
+        temporal_sigma=18.0,
+        temporal_w_min=0.18,
+        temporal_w_max=0.92,
         scale=scale,
         upscale_method="bicubic",
+        upscale_before_palette=False,
     )
+
+
+def stage3_options(palette: str, scale: int) -> RenderOptions:
+    return RenderOptions(
+        column_offset=False,
+        residual_stripe=True,
+        residual_stripe_sigma=3.0,
+        residual_stripe_bands=4,
+        replace_bad=True,
+        apply_nuc=True,
+        temporal=True,
+        spatial=True,
+        spatial_method="guided",
+        enhance=0.35,
+        enhance_sigma=1.8,
+        enhance_core=3.0,
+        agc="plateau",
+        agc_plateau=0.0035,
+        agc_gamma=0.9,
+        agc_headroom=0.04,
+        agc_knee=0.92,
+        agc_bins=512,
+        palette=palette,
+        low=0.5,
+        high=99.9,
+        temporal_sigma=22.0,
+        temporal_w_min=0.05,
+        temporal_w_max=0.88,
+        spatial_radius=3,
+        spatial_eps=80.0,
+        spatial_range=16.0,
+        scale=scale,
+        upscale_method="bicubic",
+        upscale_before_palette=True,
+    )
+
+
+def options_for_stage(stage: str, palette: str, scale: int) -> RenderOptions:
+    if stage == "stage1":
+        return stage1_options(palette, scale)
+    if stage == "stage2":
+        return stage2_options(palette, scale)
+    return stage3_options(palette, scale)
 
 
 def _compose_view(
@@ -172,14 +247,17 @@ def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float
     report["worked"] = _looks_like_closed_shutter(open_stats, closed_stats, report["mean_abs_diff"])
     report["meta_closed"] = _meta_snapshot(closed_parsed[-1], "shutter_closed")
     report["command_reopen"] = camera.request_raw()
-    wait_deadline = time.time() + 2.0
+    change = max(float(report["mean_abs_diff"]), 1.0)
+    reopen_threshold = max(80.0, 0.25 * change)
+    report["reopen_threshold"] = reopen_threshold
+    wait_deadline = time.time() + 4.0
     reopened = False
     last = closed_parsed[-1]
     while time.time() < wait_deadline:
         parsed = parse_frame(camera.read())
         last = parsed
         diff = float(np.abs(parsed.counts.astype(np.float64) - closed_avg).mean())
-        if diff > 20.0:
+        if diff > reopen_threshold:
             reopened = True
             break
     report["reopened"] = reopened
@@ -212,6 +290,7 @@ def _render_state(
         opts.enhance = 0.0
         opts.replace_bad = False
         opts.column_offset = False
+        opts.residual_stripe = False
         opts.agc = "percentile"
     return render_rgb(
         parsed.counts,
@@ -363,14 +442,144 @@ def run_auto(camera, out_dir: Path, *, palette: str, scale: int, show_window: bo
     return report
 
 
+def run_cal_capture(
+    camera,
+    out_dir: Path,
+    *,
+    point_id: int,
+    celsius: float,
+    roi_text: str,
+    label: str,
+    source: str,
+    known_time: str,
+    n_live: int,
+    cal_file: Path,
+) -> dict:
+    """Close the shutter, average live frames, and store one ROI calibration point."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    camera.flush(8)
+    first = parse_frame(camera.read())
+    reference, shutter, closed, closed_parsed = collect_shutter_reference(
+        camera, first.counts, created_at=time.time()
+    )
+    if reference is None:
+        print("shutter reference not confirmed, using current frames as uniform scene")
+        print("shutter report:", json.dumps(shutter, default=str))
+        reference = collect_uniform_reference(camera)
+        nuc_method = "uniform_scene_fallback"
+    else:
+        nuc_method = "shutter"
+        print(f"shutter reference from {reference.n_frames} frames")
+
+    shutter_level = float(reference.level) if reference.level is not None else float(reference.flat.mean())
+    far = max(80.0, 0.2 * abs(float(shutter.get("mean_abs_diff") or 200.0)))
+    settle_deadline = time.time() + 4.0
+    streak = 0
+    while time.time() < settle_deadline and streak < 3:
+        parsed = parse_frame(camera.read())
+        if abs(float(parsed.counts.mean()) - shutter_level) >= far:
+            streak += 1
+        else:
+            streak = 0
+
+    live_full = []
+    live_counts = []
+    live_parsed = []
+    n_live = int(max(1, n_live))
+    for _ in range(n_live):
+        parsed = parse_frame(camera.read())
+        live_full.append(np.asarray(parsed.full, dtype=np.uint16).copy())
+        live_counts.append(parsed.counts.copy())
+        live_parsed.append(parsed)
+
+    corrected = []
+    for counts in live_counts:
+        values = correct(counts, reference=reference, column_offset=False, replace_bad=True)
+        values = apply_residual_stripes(values)
+        corrected.append(values)
+    mean_map = np.mean(np.stack(corrected, axis=0), axis=0)
+
+    x0, x1, y0, y1 = parse_roi_fractions(roi_text)
+    r0, r1, c0, c1 = roi_bounds(x0, x1, y0, y1)
+    mask = ellipse_mask(mean_map.shape, r0, r1, c0, c1)
+    stats = roi_stats(mean_map, mask)
+    rectangle = np.zeros(mean_map.shape, dtype=bool)
+    rectangle[r0:r1, c0:c1] = True
+    rect_stats = roi_stats(mean_map, rectangle)
+
+    housing_words = [int(parse_meta(item.meta).word_193_1) for item in live_parsed]
+    housing_deci = [as_deci_celsius(word) for word in housing_words]
+    info_last = parse_meta(live_parsed[-1].meta)
+    local_now = datetime.now().astimezone().isoformat(timespec="seconds")
+
+    point = {
+        "id": int(point_id),
+        "label": label or "calibration point",
+        "celsius": float(celsius),
+        "celsius_source": source or "user",
+        "celsius_time_local": known_time or None,
+        "captured_at_local": local_now,
+        "roi": {
+            "fractions": {"x0": x0, "x1": x1, "y0": y0, "y1": y1},
+            "rows": [r0, r1],
+            "cols": [c0, c1],
+            "shape": "ellipse",
+        },
+        "nuc_corrected_mean_counts": stats["mean"],
+        "nuc_corrected_std_counts": stats["std"],
+        "nuc_corrected_min_counts": stats["min"],
+        "nuc_corrected_max_counts": stats["max"],
+        "n_pixels": stats["n_pixels"],
+        "rectangle_mean_counts": rect_stats["mean"],
+        "n_frames": n_live,
+        "nuc_method": nuc_method,
+        "shutter_frames": int(reference.n_frames),
+        "shutter_level": float(reference.level) if reference.level is not None else float(reference.flat.mean()),
+        "housing_word_r193_c1": int(round(float(np.median(housing_words)))),
+        "housing_c_deci": float(np.median(housing_deci)),
+        "housing_words": housing_words,
+        "ambient_c_meta": info_last.ambient_c,
+        "identity": {"model": first.model, "serial": first.serial},
+        "note": (
+            "A second, distinctly hotter known-temperature point is still "
+            "required before counts can be converted with a measured gain."
+        ),
+    }
+
+    if cal_file.is_file():
+        data = load_calibration(cal_file)
+    else:
+        data = {"version": 1, "points": []}
+    data["camera"] = {"model": first.model, "serial": first.serial}
+    data["updated_at_local"] = local_now
+    data = upsert_point(data, point)
+    saved = save_calibration(cal_file, data)
+    also = save_calibration(out_dir / "calibration.json", data)
+
+    np.save(str(out_dir / "cal_live_full.npy"), np.stack(live_full, axis=0))
+    np.save(str(out_dir / "cal_shutter_counts.npy"), np.stack(closed, axis=0))
+    np.save(str(out_dir / "cal_nuc_mean.npy"), mean_map)
+    np.save(str(out_dir / "cal_roi_mask.npy"), mask.astype(np.uint8))
+
+    report = {
+        "calibration_file": str(saved),
+        "calibration_copy": str(also),
+        "point": point,
+        "shutter_worked": bool(shutter.get("worked")),
+        "shutter": {k: shutter[k] for k in shutter if k not in {"meta_closed", "meta_reopen"}},
+    }
+    return report
+
+
 def run_interactive(
     camera,
     out_dir: Path,
     *,
     palette: str,
     scale: int,
-    quality: bool,
+    stage: str,
     auto_nuc: AutoNucConfig,
+    cal_file: Path | None = None,
 ) -> None:
     import cv2
 
@@ -382,12 +591,16 @@ def run_interactive(
     print(help_text)
     palette_index = list(PALETTE_NAMES).index(palette) if palette in PALETTE_NAMES else 0
     nuc_on = True
-    options = stage2_options(palette, scale) if quality else stage1_options(palette, scale)
+    options = options_for_stage(stage, palette, scale)
     reference: NucReference | None = None
     previous: np.ndarray | None = None
     radiometry = Radiometry()
     last_nuc_at: float | None = None
     out_dir.mkdir(parents=True, exist_ok=True)
+    cal_path = cal_file or (out_dir / "calibration.json")
+    if cal_path.is_file():
+        loaded = apply_to_radiometry(load_calibration(cal_path), radiometry)
+        print(f"loaded {loaded} calibration point(s) from {cal_path}")
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
     try:
         camera.flush(8)
@@ -495,7 +708,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auto", action="store_true", help="capture before/after NUC, test shutter, then exit")
     parser.add_argument("--window", action="store_true", help="in --auto mode, show the after image briefly")
     parser.add_argument("--stage1", action="store_true", help="use the simpler Stage 1 processing path")
+    parser.add_argument("--stage2", action="store_true", help="use the Stage 2 processing path")
     parser.add_argument("--nuc-interval", type=float, default=30.0, help="automatic shutter NUC period in seconds")
+    parser.add_argument("--cal-point", type=int, default=None, help="capture a calibration point and exit")
+    parser.add_argument("--cal-celsius", type=float, default=None, help="known temperature in Celsius for --cal-point")
+    parser.add_argument("--cal-roi", default="0.32,0.50,0.28,0.46", help="ROI as x0,x1,y0,y1 fractions of the 256x192 image")
+    parser.add_argument("--cal-label", default="", help="text label stored with the calibration point")
+    parser.add_argument("--cal-source", default="", help="source of the known temperature")
+    parser.add_argument("--cal-time", default="", help="local timestamp of the known temperature (ISO-8601)")
+    parser.add_argument("--cal-file", type=Path, default=None, help="calibration JSON to read or update")
+    parser.add_argument("--cal-frames", type=int, default=24, help="live frames to average for a calibration point")
     return parser
 
 
@@ -505,9 +727,32 @@ def main(argv: list[str] | None = None) -> int:
 
     camera = WindowsMsmfCamera(index=args.index)
     auto_nuc = AutoNucConfig(interval_s=args.nuc_interval)
+    if args.stage1:
+        stage = "stage1"
+    elif args.stage2:
+        stage = "stage2"
+    else:
+        stage = "stage3"
+    cal_file = args.cal_file or (args.out / "calibration.json")
     try:
         camera.open()
-        if args.auto:
+        if args.cal_point is not None:
+            if args.cal_celsius is None:
+                raise SystemExit("--cal-celsius is required with --cal-point")
+            report = run_cal_capture(
+                camera,
+                args.out,
+                point_id=args.cal_point,
+                celsius=args.cal_celsius,
+                roi_text=args.cal_roi,
+                label=args.cal_label,
+                source=args.cal_source,
+                known_time=args.cal_time,
+                n_live=args.cal_frames,
+                cal_file=cal_file,
+            )
+            print(json.dumps(report, indent=2, default=str))
+        elif args.auto:
             report = run_auto(
                 camera,
                 args.out,
@@ -524,8 +769,9 @@ def main(argv: list[str] | None = None) -> int:
                 args.out,
                 palette=args.palette,
                 scale=args.scale,
-                quality=not args.stage1,
+                stage=stage,
                 auto_nuc=auto_nuc,
+                cal_file=cal_file,
             )
     finally:
         camera.close()

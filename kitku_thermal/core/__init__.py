@@ -1,8 +1,9 @@
 """NumPy-only processing for T2S+ frames."""
 
 from kitku_thermal.core.agc import plateau_equalize, unsharp
+from kitku_thermal.core.calibration import ellipse_mask, load_calibration, roi_bounds, roi_stats, save_calibration
 from kitku_thermal.core.contrast import percentile_limits, scale_to_u8
-from kitku_thermal.core.denoise import bilateral, gaussian_blur, temporal_step
+from kitku_thermal.core.denoise import bilateral, gaussian_blur, guided, nlm, spatial_denoise, temporal_step
 from kitku_thermal.core.frame import (
     FRAME_COLS,
     FRAME_ROWS,
@@ -19,6 +20,7 @@ from kitku_thermal.core.nuc import (
     apply_column_offset,
     apply_flat_field,
     apply_nuc_map,
+    apply_residual_stripes,
     average_frames,
     build_nuc_reference,
     correct,
@@ -48,12 +50,17 @@ __all__ = [
     "apply_flat_field",
     "apply_nuc_map",
     "apply_palette",
+    "apply_residual_stripes",
     "average_frames",
     "bilateral",
     "build_nuc_reference",
     "correct",
+    "ellipse_mask",
     "find_bad_pixels",
     "gaussian_blur",
+    "guided",
+    "load_calibration",
+    "nlm",
     "nuc_due",
     "palette_lut",
     "parse_frame",
@@ -64,7 +71,11 @@ __all__ = [
     "render_rgb",
     "replace_bad_pixels",
     "resize",
+    "roi_bounds",
+    "roi_stats",
+    "save_calibration",
     "scale_to_u8",
+    "spatial_denoise",
     "temporal_step",
     "to_full_frame",
     "unsharp",
