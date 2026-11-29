@@ -114,6 +114,32 @@ def as_deci_celsius(word: int) -> float:
     return float(word) / 10.0
 
 
+def decode_sensor_word(word: int) -> float:
+    """Convert a T2S+ temperature register to Celsius.
+
+    Public fact from Dmytro's T2S+ write-up (dmytroengineering.com / ddl.red):
+
+        if word < 2049:
+            x, scale = word, 0.625
+        else:
+            x, scale = 0xFFF - word, -0.625
+        T = (x * scale + 2731.5) / 10 - 273.15
+
+    Metadata offset 257 (row 193, column 1) is the core / FPA reading.
+    The same formula is used for a shutter-temperature register when present.
+    The published log line shutTemper=451 decodes to 28.1875 C, matching
+    the camera's own floatShutTemper=28.19 printout.
+    """
+    value = int(word) & 0xFFFF
+    if value < 2049:
+        magnitude = float(value)
+        scale = 0.625
+    else:
+        magnitude = float(0xFFF - value)
+        scale = -0.625
+    return (magnitude * scale + 2731.5) / 10.0 - 273.15
+
+
 def nonzero_words(row: np.ndarray) -> list[tuple[int, int]]:
     data = np.asarray(row, dtype=np.uint16)
     return [(int(i), int(data[i])) for i in range(data.size) if int(data[i]) != 0]

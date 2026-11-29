@@ -181,38 +181,51 @@ interpolation in RGB between neighbouring stops:
 
 ## Radiometry (approximate Celsius)
 
-No vendor conversion formula is used. The model is a two-parameter line:
+Numeric constants, the temperature-register decode, command values and the
+idea of a Planck-style count-to-°C table are taken from public T2S+
+write-ups (Dmytro, dmytroengineering.com / ddl.red, and the logged
+`EAthermometryT4Line` / `WriteTable` facts they quote). The code that
+applies them here is original.
+
+The metadata word at offset 257 (row 193, column 1) is the core / FPA
+temperature register. It decodes as:
 
 ```
-T = T_ref + (I - I_ref) / G
+if word < 2049:
+    x, s = word, 0.625
+else:
+    x, s = (0xFFF - word), -0.625
+T = (x * s + 2731.5) / 10 - 273.15
 ```
 
-- `I` is the NUC-corrected count (and, if enabled, the denoised count).
-- `I_ref` is the mean count of a closed-shutter stack (`L` above).
-- `T_ref` must be the temperature of the surface the shutter counts were
-  taken against. Metadata word row 193, column 1, in tenths of a degree,
-  tracks a slowly rising value around 40 C on the development unit. That
-  matches a warm focal plane or housing, not the shutter face: closed-shutter
-  counts sit close to later room-scene counts, so the plate is near the
-  scene, not near 40 C. The word is recorded as an FPA/housing candidate
-  only and is not used as `T_ref`.
-- `G` is counts per degree Celsius. It is fitted only when two anchors at
-  distinct temperatures are available (two shutter cycles whose body-temperature
-  words differ, or a user-supplied known-temperature point plus the shutter
-  anchor). Until then the scale is not shown as a finished calibration.
+The published example `shutTemper = 451` yields 28.1875 C, matching the
+camera log `floatShutTemper: 28.19`. On V2 the dedicated shutter register
+is described as unreliable, so the closed-shutter count level `I_ref` is
+anchored at this FPA temperature `T_ref` (the FPA word can run a little
+hot; that is a known caveat of the same write-ups).
 
-The on-screen minimum, maximum and centre in degrees are labelled
-"approx C" whenever this model is used. They are not a substitute for a
-calibrated thermometer.
+Factory floats in row 193 include `a`, `b`, `ka`, `kb`, `kc` plus
+environment defaults (25 C, humidity 0.45, emissivity 0.98, distance 1 m).
+Those feed a standard thermal-camera Planck inversion, not a vendor binary:
 
-Known-temperature points can also be recorded against a region of the
-NUC-corrected image (an ellipse inscribed in a fraction of the 256 x 192
-frame). One such point sets `(I_ref, T_ref)` but does not determine `G`.
-A second known-temperature object in the scene (for example a hot radiator
-with the valve open, a surface checked with a contact probe, ice water, or
-a black-body) gives a second `(I, T)` point and makes `G` a measured
-number. The housing-temperature word at metadata row 193, column 1 is
-stored with each point for later study; it is not used as `T_ref`.
+```
+W(T) = R / (exp(B / T_K) - F)
+T_K  = B / ln(R / W + F)
+```
+
+`B = c2 / 10 µm` (c2 is the second radiation constant), `F = 1`, and `R`
+is chosen so `W(T_ref) = I_ref`. A simple measurement equation then
+applies emissivity and a compact atmospheric transmission built from
+`ka`, `kb`, `kc`, humidity and distance (about 0.995 at the usual 1 m
+defaults). The on-screen minimum, maximum and centre are labelled
+"approx C".
+
+Against calibration point 1 (radiator supply pipe at 21.3 C, NUC-corrected
+mean 5592.94 counts, shutter level 6143.26 counts, FPA word 478 = 29.875 C)
+the physical model reads about 24.0 C, a +2.7 C bias. When that known
+point is loaded it is applied as a constant offset so the same region
+reads 21.3 C. A second, distinctly hotter scene point is still useful to
+check the slope.
 
 ## Centre, min and max
 

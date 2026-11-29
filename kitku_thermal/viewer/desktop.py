@@ -410,14 +410,21 @@ def _anchor_radiometry(radiometry: Radiometry, reference: NucReference, parsed: 
     info = parse_meta(parsed.meta)
     temp, source = pick_body_temperature(info)
     level = float(reference.level if reference.level is not None else reference.flat.mean())
-    # Row 193 col 1 looks like a ~40 C FPA or housing reading, not the shutter
-    # face, so it is not used as T_ref for the closed-shutter count level.
+    # Public V2 fact: the shutter-temperature register is unreliable, so the
+    # closed-shutter count level is anchored at the FPA / core word (row 193
+    # col 1) decoded with the published 0.625 formula. That word can run a
+    # little hot; a known scene point, if loaded, is later applied as an offset.
+    anchored = False
+    if temp is not None:
+        radiometry.set_planck_shutter(level, temp, info, source=f"fpa_as_shutter:{source}")
+        anchored = True
     result = {
         "fpa_or_housing_c": temp,
         "fpa_source": source,
         "shutter_level": level,
         "meta": info.raw_words,
-        "anchored": False,
+        "anchored": anchored,
+        "radiometry": radiometry.describe(),
     }
     return result
 

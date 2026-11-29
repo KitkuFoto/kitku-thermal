@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from kitku_thermal.core.frame import parse_frame
-from kitku_thermal.core.meta import parse_meta
+from kitku_thermal.core.meta import decode_sensor_word, parse_meta
 from kitku_thermal.core.radiometry import Radiometry, pick_body_temperature, word_as_celsius
 
 
@@ -40,7 +40,9 @@ class MetaTests(unittest.TestCase):
 
 class RadiometryTests(unittest.TestCase):
     def test_word_as_celsius_range(self) -> None:
-        self.assertAlmostEqual(word_as_celsius(402) or 0.0, 40.2, places=5)
+        # Published decode: shutTemper 451 = 28.1875 C (log says 28.19).
+        self.assertAlmostEqual(decode_sensor_word(451), 28.1875, places=4)
+        self.assertAlmostEqual(word_as_celsius(402) or 0.0, 25.125, places=4)
         self.assertIsNone(word_as_celsius(6000))
         self.assertIsNone(word_as_celsius(0))
 
@@ -62,7 +64,27 @@ class RadiometryTests(unittest.TestCase):
         temp, source = pick_body_temperature(info)
         self.assertIsNotNone(temp)
         self.assertEqual(source, "r193_c1")
-        self.assertAlmostEqual(temp or 0.0, 40.2, places=5)
+        self.assertAlmostEqual(temp or 0.0, 25.125, places=4)
+
+    def test_planck_shutter_and_point1(self) -> None:
+        """Physical Planck model vs the 21.3 C radiator supply-pipe point."""
+        model = Radiometry()
+        # Captured shutter level and r193_c1 = 478 on 29 Nov 2026.
+        model.set_planck_shutter(6143.257839921593, 29.875, source="fpa_as_shutter:r193_c1")
+        model.emissivity = 0.98
+        model.t_air_c = 25.0
+        model.t_refl_c = 25.0
+        model.tau = 0.9945
+        model.offset_c = 0.0
+        self.assertTrue(model.is_ready())
+        raw = float(model.counts_to_c(5592.938659301548))
+        # First-principles 10 um Planck, no scene offset, should be close.
+        self.assertGreater(raw, 20.0)
+        self.assertLess(raw, 28.0)
+        model.add_point(5592.938659301548, 21.3)
+        fitted = float(model.counts_to_c(5592.938659301548))
+        self.assertAlmostEqual(fitted, 21.3, places=2)
+        self.assertAlmostEqual(model.offset_c, 21.3 - raw, places=2)
 
 
 if __name__ == "__main__":

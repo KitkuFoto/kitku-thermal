@@ -45,8 +45,10 @@ The viewer runs a shutter NUC automatically at startup so the first live
 image is already corrected, and keeps automatic shutter NUC enabled. It
 repeats on an interval (default 30 s, `--nuc-interval`) or when residual
 column striping grows. Press `c` to force a new shutter NUC at any time.
-Celsius readings, when a shutter count anchor is available, are labelled
-approximate until two known-temperature points are provided.
+After a shutter NUC the viewer shows approximate min/max/centre in °C
+from a Planck-style model anchored at the FPA word. If a known-temperature
+calibration point is loaded, a constant offset is applied so that point
+matches.
 
 The default processing path is a sharper Stage 4 preset: a small-radius
 guided filter, temporal blending only on nearly still pixels, a cored
