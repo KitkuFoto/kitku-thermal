@@ -54,7 +54,7 @@ def ascii_fields_from_row(row: np.ndarray) -> tuple[str, ...]:
                 current = []
     if current:
         fields.append("".join(current))
-    return tuple(field for field in fields if field)
+    return tuple(field for field in fields if len(field) >= 3)
 
 
 def _pick_identity(fields: tuple[str, ...]) -> tuple[str | None, str | None]:

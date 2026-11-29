@@ -169,6 +169,9 @@ def run_auto(camera, out_dir: Path, *, palette: str, scale: int, show_window: bo
         closed_render = render_rgb(reference.flat, apply_nuc=False, palette=palette)
         closed_view = _compose_view(closed_render, closed_parsed, palette=palette, nuc_on=False, method="shutter-closed", scale=scale)
         report["shutter_closed"] = _save_snapshot(out_dir, "shutter_closed", parsed, closed_view)
+        ref_path = out_dir / "shutter_reference.npy"
+        np.save(str(ref_path), reference.flat)
+        report["shutter_reference"] = str(ref_path)
 
     parsed_after = parse_frame(camera.read())
     if reference is None:
