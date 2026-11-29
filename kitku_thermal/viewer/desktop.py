@@ -222,6 +222,19 @@ def _render_state(
     )
 
 
+def _acquire_reference(camera, open_counts: np.ndarray, created_at: float) -> tuple[NucReference, list[ParsedFrame] | None]:
+    """Build a NUC reference, preferring a confirmed closed-shutter stack."""
+    reference, shutter, _, closed_parsed = collect_shutter_reference(
+        camera, open_counts, created_at=created_at
+    )
+    if reference is None:
+        print("shutter reference not confirmed, using current frames as uniform scene")
+        print("shutter report:", json.dumps(shutter, default=str))
+        return collect_uniform_reference(camera), None
+    print(f"shutter reference from {reference.n_frames} frames")
+    return reference, closed_parsed
+
+
 def _anchor_radiometry(radiometry: Radiometry, reference: NucReference, parsed: ParsedFrame) -> dict:
     info = parse_meta(parsed.meta)
     temp, source = pick_body_temperature(info)
@@ -362,13 +375,13 @@ def run_interactive(
     import cv2
 
     help_text = (
-        "q/Esc quit  c calibrate (shutter or current)  u uniform-scene ref\n"
+        "q/Esc quit  c force shutter NUC now  u uniform-scene ref\n"
         "n toggle NUC  o toggle column-offset  ,/. palette  s snapshot\n"
         "d toggle denoise  e toggle enhance  a toggle AGC  r auto-NUC interval"
     )
     print(help_text)
     palette_index = list(PALETTE_NAMES).index(palette) if palette in PALETTE_NAMES else 0
-    nuc_on = False
+    nuc_on = True
     options = stage2_options(palette, scale) if quality else stage1_options(palette, scale)
     reference: NucReference | None = None
     previous: np.ndarray | None = None
@@ -377,6 +390,28 @@ def run_interactive(
     out_dir.mkdir(parents=True, exist_ok=True)
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
     try:
+        camera.flush(8)
+        parsed = parse_frame(camera.read())
+        preview = _render_state(parsed, None, False, options, previous=None, radiometry=None)
+        view = _compose_view(preview, parsed, palette=options.palette, nuc_on=False, method="", scale=1)
+        cv2.putText(
+            view,
+            "Calibrating shutter NUC...",
+            (8, 80),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.imshow(WINDOW_NAME, cv2.cvtColor(view, cv2.COLOR_RGB2BGR))
+        cv2.waitKey(1)
+        reference, closed_parsed = _acquire_reference(camera, parsed.counts, time.time())
+        if closed_parsed:
+            _anchor_radiometry(radiometry, reference, closed_parsed[-1])
+        last_nuc_at = time.time()
+        previous = None
+        print("startup shutter NUC ready; auto NUC stays on")
         while True:
             parsed = parse_frame(camera.read())
             options.palette = PALETTE_NAMES[palette_index]
@@ -440,13 +475,8 @@ def run_interactive(
                 print(f"uniform-scene reference from {reference.n_frames} frames")
             elif key == ord("c"):
                 live = parse_frame(camera.read())
-                reference, shutter, _, closed_parsed = collect_shutter_reference(camera, live.counts, created_at=time.time())
-                if reference is None:
-                    print("shutter reference not confirmed, using current frames as uniform scene")
-                    print("shutter report:", json.dumps(shutter, default=str))
-                    reference = collect_uniform_reference(camera)
-                else:
-                    print(f"shutter reference from {reference.n_frames} frames")
+                reference, closed_parsed = _acquire_reference(camera, live.counts, time.time())
+                if closed_parsed:
                     _anchor_radiometry(radiometry, reference, closed_parsed[-1])
                 nuc_on = True
                 last_nuc_at = time.time()

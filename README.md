@@ -29,7 +29,7 @@ python -m kitku_thermal.viewer.desktop
 Keys:
 
 - `q` or `Esc` — quit
-- `c` — calibrate (try a closed-shutter reference, otherwise use the current frames)
+- `c` — force a shutter NUC now (falls back to the current frames if the shutter is not confirmed)
 - `u` — take the current frames as a uniform-scene reference
 - `n` — toggle NUC
 - `o` — toggle column-offset correction
@@ -40,9 +40,12 @@ Keys:
 - `a` — toggle plateau AGC versus percentile stretch
 - `h` — show help in the terminal
 
-Automatic shutter NUC runs on an interval (default 30 s, `--nuc-interval`)
-or when residual column striping grows. Celsius readings, when a metadata
-temperature word and a shutter anchor are available, are labelled approximate.
+The viewer runs a shutter NUC automatically at startup so the first live
+image is already corrected, and keeps automatic shutter NUC enabled. It
+repeats on an interval (default 30 s, `--nuc-interval`) or when residual
+column striping grows. Press `c` to force a new shutter NUC at any time.
+Celsius readings, when a shutter count anchor is available, are labelled
+approximate until two known-temperature points are provided.
 
 `--stage1` uses the simpler processing path from the first release.
 
