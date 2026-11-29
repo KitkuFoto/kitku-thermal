@@ -20,9 +20,20 @@ class NucReference:
 
 @dataclass(frozen=True)
 class AutoNucConfig:
-    interval_s: float = 30.0
-    min_interval_s: float = 8.0
-    drift_col_std: float = 35.0
+    interval_s: float = 120.0
+    min_interval_s: float = 60.0
+    drift_col_std: float = 8.0
+    drift_enabled: bool = True
+    drift_persist: int = 10
+    motion_limit: float = 20.0
+    flat_grad: float = 16.0
+
+
+@dataclass
+class AutoNucState:
+    """Mutable persistence for the drift trigger (one instance per stream)."""
+
+    persist_hits: int = 0
 
 
 def average_frames(frames) -> np.ndarray:
@@ -183,22 +194,130 @@ def correct(image, reference=None, column_offset: bool = True, replace_bad: bool
     return result
 
 
+def _box_mean_1d(values: np.ndarray, radius: int, axis: int) -> np.ndarray:
+    """Running mean of width 2*radius+1 along axis, with edge padding."""
+    radius = int(max(1, radius))
+    width = 2 * radius + 1
+    pad_width = [(0, 0)] * values.ndim
+    pad_width[axis] = (radius, radius)
+    pad = np.pad(values, pad_width, mode="edge")
+    # prepend a zero so window sums are csum[i+width] - csum[i]
+    prefix_shape = list(pad.shape)
+    prefix_shape[axis] = 1
+    csum = np.cumsum(pad, axis=axis)
+    zeros = np.zeros(prefix_shape, dtype=csum.dtype)
+    ext = np.concatenate([zeros, csum], axis=axis)
+    sl_hi = [slice(None)] * ext.ndim
+    sl_lo = [slice(None)] * ext.ndim
+    sl_hi[axis] = slice(width, None)
+    sl_lo[axis] = slice(None, -width)
+    return (ext[tuple(sl_hi)] - ext[tuple(sl_lo)]) / width
+
+
+def _box_blur(image: np.ndarray, radius: int) -> np.ndarray:
+    """Separable mean filter with edge padding."""
+    img = np.asarray(image, dtype=np.float64)
+    horiz = _box_mean_1d(img, radius, axis=1)
+    return _box_mean_1d(horiz, radius, axis=0)
+
+
+def column_fpn_score(
+    image,
+    previous=None,
+    *,
+    motion_limit: float = 20.0,
+    flat_grad: float = 16.0,
+) -> float:
+    """Robust high-frequency column FPN score, or 0 when the scene is unusable.
+
+    Scene structure is removed with a wide blur. Only low-gradient pixels
+    contribute, each column is reduced with a median, and a slow left-right
+    trend is subtracted so a radiator or a warm hand is not treated as FPN.
+    A high mean absolute change versus the previous frame returns 0 so motion
+    does not look like a new offset map.
+    """
+    img = np.asarray(image, dtype=np.float64)
+    if img.ndim != 2 or min(img.shape) < 8:
+        return 0.0
+    if previous is not None:
+        prev = np.asarray(previous, dtype=np.float64)
+        if prev.shape == img.shape:
+            motion = float(np.mean(np.abs(img - prev)))
+            if motion >= motion_limit:
+                return 0.0
+    # Mask on a lightly smoothed copy so 1-pixel column FPN is not treated
+    # as a scene edge, while a hand or a radiator still is.
+    scene = _box_blur(img, radius=2)
+    gx = np.abs(np.diff(scene, axis=1, prepend=scene[:, :1]))
+    gy = np.abs(np.diff(scene, axis=0, prepend=scene[:1, :]))
+    flat = (gx + gy) <= float(flat_grad)
+    residual = img - _box_blur(img, radius=8)
+    rows, cols = img.shape
+    min_pix = max(12, rows // 8)
+    medians = np.full(cols, np.nan, dtype=np.float64)
+    for col in range(cols):
+        vals = residual[flat[:, col], col]
+        if vals.size >= min_pix:
+            medians[col] = float(np.median(vals))
+    valid = np.isfinite(medians)
+    if int(valid.sum()) < max(8, cols // 4):
+        return 0.0
+    # Fill gaps so a 1-D smooth can remove a broad scene gradient.
+    filled = medians.copy()
+    if not valid.all():
+        x = np.arange(cols, dtype=np.float64)
+        filled[~valid] = np.interp(x[~valid], x[valid], medians[valid])
+    smooth = _box_mean_1d(filled, radius=4, axis=0)
+    highpass = filled - smooth
+    centre = float(np.median(highpass))
+    mad = float(np.median(np.abs(highpass - centre)))
+    return 1.4826 * mad
+
+
 def nuc_due(
     config: AutoNucConfig,
     now: float,
     last_at: float | None,
     corrected: np.ndarray | None = None,
+    previous: np.ndarray | None = None,
+    state: AutoNucState | None = None,
 ) -> str | None:
-    """Return 'interval' or 'drift' when a new shutter reference should be taken."""
+    """Return 'interval' or 'drift' when a new shutter reference should be taken.
+
+    Drift requires a persistent column-FPN score in still, low-gradient
+    regions. A single busy frame, or a moving warm object, is not enough.
+    """
     if last_at is None:
         return "missing"
     elapsed = now - last_at
     if elapsed < config.min_interval_s:
+        if state is not None:
+            state.persist_hits = 0
         return None
     if elapsed >= config.interval_s:
+        if state is not None:
+            state.persist_hits = 0
         return "interval"
-    if corrected is not None:
-        col_std = float(np.asarray(corrected, dtype=np.float64).mean(axis=0).std())
-        if col_std >= config.drift_col_std:
+    if not config.drift_enabled or corrected is None:
+        if state is not None:
+            state.persist_hits = 0
+        return None
+    score = column_fpn_score(
+        corrected,
+        previous,
+        motion_limit=config.motion_limit,
+        flat_grad=config.flat_grad,
+    )
+    needed = max(1, int(config.drift_persist))
+    if score >= config.drift_col_std:
+        hits = 1 if state is None else state.persist_hits + 1
+        if state is not None:
+            state.persist_hits = hits
+        if hits >= needed:
+            if state is not None:
+                state.persist_hits = 0
             return "drift"
+        return None
+    if state is not None:
+        state.persist_hits = 0
     return None

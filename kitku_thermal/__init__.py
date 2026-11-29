@@ -24,7 +24,7 @@ from kitku_thermal.core import (
     to_full_frame,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "FRAME_COLS",
@@ -49,4 +49,28 @@ __all__ = [
     "scale_to_u8",
     "to_full_frame",
     "__version__",
+]
+
+from kitku_thermal.api import (
+    CameraSource,
+    Frame,
+    MockSource,
+    Pipeline,
+    list_devices,
+    palettes,
+    param_schema,
+    presets,
+    save_snapshot,
+)
+
+__all__ += [
+    "CameraSource",
+    "Frame",
+    "MockSource",
+    "Pipeline",
+    "list_devices",
+    "palettes",
+    "param_schema",
+    "presets",
+    "save_snapshot",
 ]

@@ -10,8 +10,10 @@ from kitku_thermal.core.agc import plateau_equalize, unsharp
 from kitku_thermal.core.denoise import bilateral, temporal_step
 from kitku_thermal.core.nuc import (
     AutoNucConfig,
+    AutoNucState,
     apply_nuc_map,
     build_nuc_reference,
+    column_fpn_score,
     find_bad_pixels,
     nuc_due,
     replace_bad_pixels,
@@ -115,12 +117,86 @@ class NucMapTests(unittest.TestCase):
         self.assertGreater(float(filled[2, 3]), 80.0)
 
     def test_nuc_due_interval_and_min(self) -> None:
-        cfg = AutoNucConfig(interval_s=10.0, min_interval_s=4.0, drift_col_std=5.0)
+        cfg = AutoNucConfig(interval_s=10.0, min_interval_s=4.0, drift_enabled=False)
         self.assertEqual(nuc_due(cfg, 1.0, None), "missing")
         self.assertIsNone(nuc_due(cfg, 5.0, 2.0))
         self.assertEqual(nuc_due(cfg, 20.0, 5.0), "interval")
-        stripe = np.tile(np.arange(8, dtype=np.float64), (8, 1)) * 10.0
-        self.assertEqual(nuc_due(cfg, 12.0, 6.0, stripe), "drift")
+
+    def test_column_fpn_triggers_after_persistence(self) -> None:
+        rng = np.random.default_rng(4)
+        rows, cols = 96, 128
+        base = 5400.0 + rng.normal(0, 2, (rows, cols))
+        stripe = base + (16.0 * ((np.arange(cols) % 3) - 1))[None, :]
+        cfg = AutoNucConfig(
+            interval_s=999.0,
+            min_interval_s=5.0,
+            drift_col_std=8.0,
+            drift_persist=5,
+            drift_enabled=True,
+        )
+        state = AutoNucState()
+        reasons = []
+        previous = None
+        for i in range(8):
+            frame = stripe + rng.normal(0, 1.5, (rows, cols))
+            reasons.append(nuc_due(cfg, 20.0 + i, 10.0, frame, previous, state))
+            previous = frame
+        self.assertIn("drift", reasons)
+        self.assertGreaterEqual(reasons.index("drift"), 4)
+        # A smooth left-right ramp is scene structure, not FPN.
+        ramp = np.tile(np.arange(cols, dtype=np.float64), (rows, 1)) * 8.0
+        self.assertLess(column_fpn_score(ramp), 2.0)
+        self.assertIsNone(nuc_due(cfg, 20.0, 10.0, ramp, None, AutoNucState()))
+
+    def test_moving_hand_does_not_trigger_drift(self) -> None:
+        """A warm blob crossing the frame must not look like column FPN."""
+        rng = np.random.default_rng(5)
+        rows, cols = 192, 256
+        background = 5400.0 + 0.2 * np.arange(cols)[None, :] + rng.normal(0, 3, (rows, cols))
+        yy, xx = np.ogrid[:rows, :cols]
+        cfg = AutoNucConfig(
+            interval_s=999.0,
+            min_interval_s=5.0,
+            drift_col_std=8.0,
+            drift_persist=10,
+            drift_enabled=True,
+        )
+        state = AutoNucState()
+        previous = None
+        scores = []
+        for i in range(36):
+            cx = 36 + i * 5
+            cy = 80 + (i % 6) * 3
+            mask = ((yy - cy) / 28.0) ** 2 + ((xx - cx) / 22.0) ** 2 <= 1.0
+            frame = background.copy()
+            frame[mask] += 400.0
+            scores.append(column_fpn_score(frame, previous))
+            reason = nuc_due(cfg, 80.0 + i * 0.04, 10.0, frame, previous, state)
+            self.assertIsNone(reason, msg=f"unexpected {reason} at step {i}")
+            previous = frame
+        self.assertLess(max(scores), 2.0)
+        # Holding the hand still must also be ignored.
+        held = background.copy()
+        held[((yy - 100) / 28.0) ** 2 + ((xx - 140) / 22.0) ** 2 <= 1.0] += 400.0
+        state = AutoNucState()
+        previous = None
+        for i in range(16):
+            frame = held + rng.normal(0, 2, (rows, cols))
+            self.assertIsNone(nuc_due(cfg, 80.0 + i * 0.04, 10.0, frame, previous, state))
+            previous = frame
+
+    def test_drift_trigger_can_be_disabled(self) -> None:
+        rows, cols = 64, 96
+        stripe = 5400.0 + (40.0 * ((np.arange(cols) % 3) - 1))[None, :]
+        stripe = np.broadcast_to(stripe, (rows, cols)).copy()
+        cfg = AutoNucConfig(
+            interval_s=999.0,
+            min_interval_s=5.0,
+            drift_col_std=1.0,
+            drift_persist=1,
+            drift_enabled=False,
+        )
+        self.assertIsNone(nuc_due(cfg, 20.0, 10.0, stripe, None, AutoNucState()))
 
 
 if __name__ == "__main__":

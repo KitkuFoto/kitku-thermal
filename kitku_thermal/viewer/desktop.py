@@ -11,6 +11,17 @@ from pathlib import Path
 
 import numpy as np
 
+from kitku_thermal.capture.shutter import (
+    CALIBRATE_OPEN_FRAMES,
+    SHUTTER_FRAMES,
+    SHUTTER_HOLD_S,
+    acquire_reference,
+    collect_shutter_reference,
+    collect_uniform_reference,
+    frame_stats as _frame_stats,
+    looks_like_closed_shutter as _looks_like_closed_shutter,
+    meta_snapshot as _meta_snapshot,
+)
 from kitku_thermal.core.calibration import (
     apply_to_radiometry,
     ellipse_mask,
@@ -25,6 +36,8 @@ from kitku_thermal.core.frame import IMAGE_ROWS, ParsedFrame, parse_frame
 from kitku_thermal.core.meta import as_deci_celsius, parse_meta
 from kitku_thermal.core.nuc import (
     AutoNucConfig,
+    AutoNucState,
+    apply_nuc_map,
     NucReference,
     apply_residual_stripes,
     build_nuc_reference,
@@ -35,193 +48,24 @@ from kitku_thermal.core.palettes import PALETTE_NAMES
 from kitku_thermal.core.radiometry import Radiometry, pick_body_temperature
 from kitku_thermal.core.render import RenderOptions, RenderResult, render_rgb
 
+from kitku_thermal.core.presets import (
+    SHARPNESS_NAMES,
+    options_for_stage,
+    sharpness_options,
+    stage1_options,
+    stage2_options,
+    stage3_options,
+    stage4_options,
+)
+
+
+
 WINDOW_NAME = "kitku_thermal"
 DEFAULT_SCALE = 4
-SHUTTER_HOLD_S = 1.8
-SHUTTER_FRAMES = 32
-CALIBRATE_OPEN_FRAMES = 8
 
 
 def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
-
-
-def stage1_options(palette: str, scale: int) -> RenderOptions:
-    return RenderOptions(
-        column_offset=True,
-        replace_bad=False,
-        apply_nuc=True,
-        temporal=False,
-        spatial=False,
-        enhance=0.0,
-        agc="percentile",
-        palette=palette,
-        scale=scale,
-        upscale_method="nearest",
-    )
-
-
-def stage2_options(palette: str, scale: int) -> RenderOptions:
-    return RenderOptions(
-        column_offset=True,
-        residual_stripe=False,
-        replace_bad=True,
-        apply_nuc=True,
-        temporal=True,
-        spatial=True,
-        spatial_method="bilateral",
-        enhance=0.5,
-        enhance_sigma=1.1,
-        enhance_core=0.0,
-        agc="plateau",
-        agc_plateau=0.008,
-        agc_gamma=1.0,
-        agc_headroom=0.0,
-        agc_knee=1.0,
-        agc_bins=256,
-        palette=palette,
-        low=1.0,
-        high=99.0,
-        temporal_sigma=18.0,
-        temporal_w_min=0.18,
-        temporal_w_max=0.92,
-        scale=scale,
-        upscale_method="bicubic",
-        upscale_before_palette=False,
-    )
-
-
-def stage3_options(palette: str, scale: int) -> RenderOptions:
-    return RenderOptions(
-        column_offset=False,
-        residual_stripe=True,
-        residual_stripe_sigma=3.0,
-        residual_stripe_bands=4,
-        replace_bad=True,
-        apply_nuc=True,
-        temporal=True,
-        spatial=True,
-        spatial_method="guided",
-        enhance=0.35,
-        enhance_sigma=1.8,
-        enhance_core=3.0,
-        agc="plateau",
-        agc_plateau=0.0035,
-        agc_gamma=0.9,
-        agc_headroom=0.04,
-        agc_knee=0.92,
-        agc_bins=512,
-        palette=palette,
-        low=0.5,
-        high=99.9,
-        temporal_sigma=22.0,
-        temporal_w_min=0.05,
-        temporal_w_max=0.88,
-        spatial_radius=3,
-        spatial_eps=80.0,
-        spatial_range=16.0,
-        scale=scale,
-        upscale_method="bicubic",
-        upscale_before_palette=True,
-        sharpness="soft",
-    )
-
-
-def sharpness_options(name: str, palette: str, scale: int) -> RenderOptions:
-    """soft keeps the Stage 3 path; normal/sharp use a lighter denoise and stronger detail."""
-    name = (name or "normal").strip().lower()
-    if name == "soft":
-        opts = stage3_options(palette, scale)
-        opts.sharpness = "soft"
-        return opts
-    if name == "sharp":
-        return RenderOptions(
-            column_offset=False,
-            residual_stripe=True,
-            residual_stripe_sigma=2.5,
-            residual_stripe_bands=4,
-            replace_bad=True,
-            apply_nuc=True,
-            temporal=True,
-            spatial=True,
-            spatial_method="guided",
-            enhance=0.9,
-            enhance_sigma=1.0,
-            enhance_core=0.8,
-            agc="plateau",
-            agc_plateau=0.0035,
-            agc_gamma=0.9,
-            agc_headroom=0.04,
-            agc_knee=0.92,
-            agc_bins=512,
-            palette=palette,
-            low=0.5,
-            high=99.9,
-            temporal_sigma=8.0,
-            temporal_w_min=0.32,
-            temporal_w_max=0.98,
-            spatial_radius=1,
-            spatial_eps=16.0,
-            scale=scale,
-            upscale_method="lanczos",
-            upscale_before_palette=True,
-            upscale_sharpen=0.40,
-            upscale_sharpen_sigma=0.8,
-            upscale_sharpen_core=0.4,
-            sharpness="sharp",
-        )
-    return RenderOptions(
-        column_offset=False,
-        residual_stripe=True,
-        residual_stripe_sigma=2.5,
-        residual_stripe_bands=4,
-        replace_bad=True,
-        apply_nuc=True,
-        temporal=True,
-        spatial=True,
-        spatial_method="guided",
-        enhance=0.7,
-        enhance_sigma=1.05,
-        enhance_core=1.2,
-        agc="plateau",
-        agc_plateau=0.0035,
-        agc_gamma=0.9,
-        agc_headroom=0.04,
-        agc_knee=0.92,
-        agc_bins=512,
-        palette=palette,
-        low=0.5,
-        high=99.9,
-        temporal_sigma=10.0,
-        temporal_w_min=0.22,
-        temporal_w_max=0.97,
-        spatial_radius=1,
-        spatial_eps=28.0,
-        scale=scale,
-        upscale_method="lanczos",
-        upscale_before_palette=True,
-        upscale_sharpen=0.28,
-        upscale_sharpen_sigma=0.85,
-        upscale_sharpen_core=0.5,
-        sharpness="normal",
-    )
-
-
-def stage4_options(palette: str, scale: int) -> RenderOptions:
-    return sharpness_options("normal", palette, scale)
-
-
-SHARPNESS_NAMES = ("soft", "normal", "sharp")
-
-
-def options_for_stage(stage: str, palette: str, scale: int) -> RenderOptions:
-    if stage == "stage1":
-        return stage1_options(palette, scale)
-    if stage == "stage2":
-        return stage2_options(palette, scale)
-    if stage == "stage3":
-        return stage3_options(palette, scale)
-    return stage4_options(palette, scale)
 
 
 def _compose_view(
@@ -278,92 +122,15 @@ def _save_snapshot(out_dir: Path, stem: str, parsed: ParsedFrame, view: np.ndarr
     return {"png": str(png_path), "npy": str(npy_path)}
 
 
-def _frame_stats(counts: np.ndarray) -> dict[str, float]:
-    values = counts.astype(np.float64)
-    col_std = float(values.mean(axis=0).std())
-    return {
-        "min": float(values.min()),
-        "max": float(values.max()),
-        "mean": float(values.mean()),
-        "std": float(values.std()),
-        "col_mean_std": col_std,
-    }
-
-
-def _looks_like_closed_shutter(open_stats: dict[str, float], closed_stats: dict[str, float], mean_abs_diff: float) -> bool:
-    std_drop = closed_stats["std"] < open_stats["std"] * 0.7
-    strong_change = mean_abs_diff > 40.0
-    flatter_columns = closed_stats["col_mean_std"] < open_stats["col_mean_std"] * 0.85
-    return strong_change or (std_drop and flatter_columns)
-
-
-def _meta_snapshot(parsed: ParsedFrame, label: str) -> dict:
-    info = parse_meta(parsed.meta)
-    return {
-        "label": label,
-        "t": time.time(),
-        "image_mean": float(parsed.counts.mean()),
-        "image_std": float(parsed.counts.std()),
-        "raw_words": info.raw_words,
-        "ambient_c": info.ambient_c,
-        "humidity": info.humidity,
-        "emissivity": info.emissivity,
-        "cal_floats": list(info.cal_floats),
-        "body_guess": pick_body_temperature(info),
-        "row192_nz": {str(i): int(info.row192[i]) for i in range(info.row192.size) if int(info.row192[i])},
-        "row193_first64": [int(v) for v in info.row193[:64]],
-    }
-
-
-def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float | None = None) -> tuple[NucReference | None, dict, list[np.ndarray], list[ParsedFrame]]:
-    """Hold 0x8000, average frames, then request raw again so the shutter can open."""
-    report: dict = {"command_close": None, "command_reopen": None, "worked": False}
-    open_stats = _frame_stats(open_counts)
-    report["open_stats"] = open_stats
-    report["command_close"] = camera.close_shutter()
-    closed: list[np.ndarray] = []
-    closed_parsed: list[ParsedFrame] = []
-    deadline = time.time() + SHUTTER_HOLD_S
-    while time.time() < deadline or len(closed) < SHUTTER_FRAMES:
-        camera.close_shutter()
-        parsed = parse_frame(camera.read())
-        closed.append(parsed.counts)
-        closed_parsed.append(parsed)
-        if len(closed) >= SHUTTER_FRAMES * 2:
-            break
-    closed_avg = np.mean(np.stack(closed, axis=0), axis=0)
-    closed_stats = _frame_stats(closed_avg)
-    report["closed_stats"] = closed_stats
-    report["n_closed_frames"] = len(closed)
-    report["mean_abs_diff"] = float(np.abs(closed_avg - open_counts.astype(np.float64)).mean())
-    report["worked"] = _looks_like_closed_shutter(open_stats, closed_stats, report["mean_abs_diff"])
-    report["meta_closed"] = _meta_snapshot(closed_parsed[-1], "shutter_closed")
-    report["command_reopen"] = camera.request_raw()
-    change = max(float(report["mean_abs_diff"]), 1.0)
-    reopen_threshold = max(80.0, 0.25 * change)
-    report["reopen_threshold"] = reopen_threshold
-    wait_deadline = time.time() + 4.0
-    reopened = False
-    last = closed_parsed[-1]
-    while time.time() < wait_deadline:
-        parsed = parse_frame(camera.read())
-        last = parsed
-        diff = float(np.abs(parsed.counts.astype(np.float64) - closed_avg).mean())
-        if diff > reopen_threshold:
-            reopened = True
-            break
-    report["reopened"] = reopened
-    report["reopen_stats"] = _frame_stats(last.counts)
-    report["meta_reopen"] = _meta_snapshot(last, "shutter_reopen")
-    if report["worked"]:
-        reference = build_nuc_reference(closed, method="shutter", created_at=created_at or time.time())
-        return reference, report, closed, closed_parsed
-    return None, report, closed, closed_parsed
-
-
-def collect_uniform_reference(camera, n_frames: int = CALIBRATE_OPEN_FRAMES) -> NucReference:
-    frames = [parse_frame(item).counts for item in camera.read_many(n_frames)]
-    return build_nuc_reference(frames, method="uniform_scene", created_at=time.time())
+def _acquire_reference(camera, open_counts: np.ndarray, created_at: float) -> tuple[NucReference, list[ParsedFrame] | None]:
+    """Build a NUC reference, preferring a confirmed closed-shutter stack."""
+    reference, closed_parsed, shutter = acquire_reference(camera, open_counts, created_at=created_at)
+    if closed_parsed is None:
+        print("shutter reference not confirmed, using current frames as uniform scene")
+        print("shutter report:", json.dumps(shutter, default=str))
+    else:
+        print(f"shutter reference from {reference.n_frames} frames")
+    return reference, closed_parsed
 
 
 def _render_state(
@@ -391,19 +158,6 @@ def _render_state(
         options=opts,
         radiometry=radiometry,
     )
-
-
-def _acquire_reference(camera, open_counts: np.ndarray, created_at: float) -> tuple[NucReference, list[ParsedFrame] | None]:
-    """Build a NUC reference, preferring a confirmed closed-shutter stack."""
-    reference, shutter, _, closed_parsed = collect_shutter_reference(
-        camera, open_counts, created_at=created_at
-    )
-    if reference is None:
-        print("shutter reference not confirmed, using current frames as uniform scene")
-        print("shutter report:", json.dumps(shutter, default=str))
-        return collect_uniform_reference(camera), None
-    print(f"shutter reference from {reference.n_frames} frames")
-    return reference, closed_parsed
 
 
 def _anchor_radiometry(radiometry: Radiometry, reference: NucReference, parsed: ParsedFrame) -> dict:
@@ -677,7 +431,210 @@ def run_cal_capture(
     return report
 
 
+
+def _result_from_frame(frame, units: str = "C") -> RenderResult:
+    stats = frame.stats or {}
+    min_c = stats.get("min_c")
+    max_c = stats.get("max_c")
+    centre_c = stats.get("center_c")
+    if units == "F" and centre_c is not None and centre_c == centre_c:
+        min_c = None if min_c is None or min_c != min_c else min_c * 9.0 / 5.0 + 32.0
+        max_c = None if max_c is None or max_c != max_c else max_c * 9.0 / 5.0 + 32.0
+        centre_c = centre_c * 9.0 / 5.0 + 32.0
+    return RenderResult(
+        rgb=frame.rgb,
+        values=frame.temp_c,
+        gray=frame.rgb[:, :, 0] if frame.rgb.ndim == 3 else frame.rgb,
+        lo=0,
+        hi=255,
+        minimum=float(stats.get("min_counts", 0.0)),
+        maximum=float(stats.get("max_counts", 0.0)),
+        centre=float(stats.get("center_counts", 0.0)),
+        temp_min_c=min_c,
+        temp_max_c=max_c,
+        temp_centre_c=centre_c if centre_c == centre_c else None,
+        approximate_temp=bool(stats.get("approximate_temp", True)),
+    )
+
+
 def run_interactive(
+    camera,
+    out_dir: Path,
+    *,
+    palette: str,
+    scale: int,
+    stage: str,
+    auto_nuc: AutoNucConfig,
+    cal_file: Path | None = None,
+    source=None,
+    use_pipeline: bool = True,
+) -> None:
+    """Live view. Uses the public Pipeline API; --direct keeps the older loop."""
+    if not use_pipeline:
+        run_interactive_direct(
+            camera if source is None else source,
+            out_dir,
+            palette=palette,
+            scale=scale,
+            stage=stage,
+            auto_nuc=auto_nuc,
+            cal_file=cal_file,
+        )
+        return
+
+    import cv2
+    from kitku_thermal.api import Pipeline, presets as named_presets
+    from kitku_thermal.core.palettes import PALETTE_NAMES
+
+    help_text = (
+        "q/Esc quit  c force shutter NUC now  u uniform-scene ref\n"
+        "n toggle NUC  o toggle column-offset  ,/. palette  s snapshot\n"
+        "d toggle denoise  e toggle enhance  a toggle AGC  z sharpness (soft/normal/sharp)"
+    )
+    print(help_text)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cal_path = cal_file or (out_dir / "calibration.json")
+    src = source if source is not None else camera
+    if hasattr(src, "is_open") and src.is_open():
+        try:
+            src.close()
+        except Exception:
+            pass
+    pipe = Pipeline(src, cal_file=cal_path if cal_path.is_file() else None)
+    if cal_path.is_file():
+        print(f"loaded calibration from {cal_path}")
+    start = {"palette": palette, "scale": int(scale), "auto_nuc": True, "nuc_interval": float(auto_nuc.interval_s)}
+    if stage in named_presets():
+        start.update(named_presets()[stage])
+        start["palette"] = palette
+        start["scale"] = int(scale)
+        start["nuc_interval"] = float(auto_nuc.interval_s)
+    elif stage in ("stage4", "normal", ""):
+        start["sharpness"] = "normal"
+    pipe.set_params(start)
+
+    status = {"event": "starting", "fps": 0.0, "method": ""}
+
+    def on_status(event, info=None, **kwargs):
+        payload = info if isinstance(info, dict) else dict(kwargs)
+        status["event"] = event
+        if event == "fps":
+            status["fps"] = float(payload.get("fps") or 0.0)
+        elif event == "nuc_done":
+            status["method"] = str(payload.get("method") or "shutter")
+            print(f"NUC {status['method']} n={payload.get('n_frames')} worked={payload.get('worked')}")
+        elif event == "error":
+            print("pipeline error:", payload.get("msg"))
+        elif event in {"connected", "disconnected", "nuc_running"}:
+            print(event)
+
+    pipe.on_status(on_status)
+    cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
+    pipe.start()
+    try:
+        last_id = -1
+        while True:
+            frame = pipe.latest_frame()
+            params = pipe.get_params()
+            if frame is None or frame.frame_id == last_id:
+                if frame is None:
+                    placeholder = np.zeros((max(192, scale * 192) + 56, max(256, scale * 256), 3), dtype=np.uint8)
+                    cv2.putText(
+                        placeholder,
+                        "Calibrating shutter NUC...",
+                        (8, 80),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (255, 255, 255),
+                        2,
+                        cv2.LINE_AA,
+                    )
+                    cv2.imshow(WINDOW_NAME, placeholder)
+                key = cv2.waitKey(15) & 0xFF
+            else:
+                last_id = frame.frame_id
+                parsed = parse_frame(frame.raw)
+                units = params.get("units", "C")
+                result = _result_from_frame(frame, units=units)
+                method = status.get("method") or ""
+                if status.get("event") == "nuc_running":
+                    method = "running"
+                nuc_on = bool(params.get("nuc_enabled", True) and params.get("apply_nuc", True))
+                view = _compose_view(
+                    result,
+                    parsed,
+                    palette=params.get("palette", palette),
+                    nuc_on=nuc_on,
+                    method=method,
+                    scale=1,
+                    sharpness=params.get("sharpness") or "",
+                )
+                if units == "F" and result.temp_centre_c is not None:
+                    # Relabel the HUD unit after compose swapped numbers already.
+                    view = view.copy()
+                    view[:56] = 0
+                    identity = " / ".join(part for part in (parsed.model, parsed.serial) if part) or "unknown"
+                    sharp = params.get("sharpness") or ""
+                    line1 = f"{identity}   palette={params.get('palette', palette)}   NUC={method or ('on' if nuc_on else 'off')}"
+                    if sharp:
+                        line1 += f"   z={sharp}"
+                    tag = "approx F" if result.approximate_temp else "F"
+                    line2 = (
+                        f"min={result.temp_min_c:.1f}{tag}   "
+                        f"max={result.temp_max_c:.1f}{tag}   "
+                        f"centre={result.temp_centre_c:.1f}{tag}"
+                    )
+                    cv2.putText(view, line1, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                    cv2.putText(view, line2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+                cv2.imshow(WINDOW_NAME, cv2.cvtColor(view, cv2.COLOR_RGB2BGR))
+                key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            if key == 0xFF or key == 255:
+                continue
+            if key == ord("h"):
+                print(help_text)
+            elif key == ord("n"):
+                pipe.set_params({"nuc_enabled": not params.get("nuc_enabled", True)})
+            elif key == ord("o"):
+                pipe.set_params({"column_offset": not params.get("column_offset", False)})
+            elif key == ord("d"):
+                flag = not (params.get("temporal") or params.get("spatial"))
+                pipe.set_params({"temporal": flag, "spatial": flag})
+            elif key == ord("e"):
+                current = float(params.get("enhance") or 0.0)
+                pipe.set_params({"enhance": 0.0 if current > 0 else 0.5})
+            elif key == ord("a"):
+                nxt = "percentile" if params.get("agc") == "plateau" else "plateau"
+                pipe.set_params({"agc": nxt})
+            elif key == ord("z"):
+                current = params.get("sharpness") if params.get("sharpness") in SHARPNESS_NAMES else "normal"
+                nxt = SHARPNESS_NAMES[(SHARPNESS_NAMES.index(current) + 1) % len(SHARPNESS_NAMES)]
+                pipe.set_params({"sharpness": nxt, "palette": params.get("palette", palette), "scale": int(params.get("scale") or scale)})
+                print(f"sharpness {nxt}")
+            elif key == ord(","):
+                names = list(PALETTE_NAMES)
+                idx = names.index(params["palette"]) if params.get("palette") in names else 0
+                pipe.set_params({"palette": names[(idx - 1) % len(names)]})
+            elif key == ord("."):
+                names = list(PALETTE_NAMES)
+                idx = names.index(params["palette"]) if params.get("palette") in names else 0
+                pipe.set_params({"palette": names[(idx + 1) % len(names)]})
+            elif key == ord("s"):
+                dest = out_dir / f"snapshot_{_stamp()}"
+                saved = pipe.save_snapshot(dest, frame=frame, raw=True)
+                print("saved", saved)
+            elif key == ord("u"):
+                pipe.nuc("uniform")
+            elif key == ord("c"):
+                pipe.nuc()
+    finally:
+        pipe.stop()
+        cv2.destroyAllWindows()
+        cv2.waitKey(1)
+
+
+def run_interactive_direct(
     camera,
     out_dir: Path,
     *,
@@ -730,13 +687,17 @@ def run_interactive(
             _anchor_radiometry(radiometry, reference, closed_parsed[-1])
         last_nuc_at = time.time()
         previous = None
+        fpn_previous = None
+        auto_state = AutoNucState()
         print("startup shutter NUC ready; auto NUC stays on")
         while True:
             parsed = parse_frame(camera.read())
             options.palette = PALETTE_NAMES[palette_index]
             now = time.time()
             if nuc_on and reference is not None:
-                reason = nuc_due(auto_nuc, now, last_nuc_at, previous)
+                measured = apply_nuc_map(parsed.counts, reference, column_offset=False, replace_bad=True)
+                reason = nuc_due(auto_nuc, now, last_nuc_at, measured, fpn_previous, auto_state)
+                fpn_previous = measured
                 if reason in {"interval", "drift"}:
                     live = parsed
                     new_ref, shutter, _, closed_parsed = collect_shutter_reference(camera, live.counts, created_at=now)
@@ -745,6 +706,8 @@ def run_interactive(
                         last_nuc_at = now
                         _anchor_radiometry(radiometry, reference, closed_parsed[-1])
                         previous = None
+                        fpn_previous = None
+                        auto_state = AutoNucState()
                         print(f"auto NUC ({reason}) from {reference.n_frames} frames")
                     else:
                         print("auto NUC skipped; shutter not confirmed")
@@ -806,6 +769,8 @@ def run_interactive(
                 nuc_on = True
                 last_nuc_at = time.time()
                 previous = None
+                fpn_previous = None
+                auto_state = AutoNucState()
                 print(f"uniform-scene reference from {reference.n_frames} frames")
             elif key == ord("c"):
                 live = parse_frame(camera.read())
@@ -815,6 +780,8 @@ def run_interactive(
                 nuc_on = True
                 last_nuc_at = time.time()
                 previous = None
+                fpn_previous = None
+                auto_state = AutoNucState()
     finally:
         cv2.destroyAllWindows()
         cv2.waitKey(1)
@@ -831,7 +798,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage1", action="store_true", help="use the simpler Stage 1 processing path")
     parser.add_argument("--stage2", action="store_true", help="use the Stage 2 processing path")
     parser.add_argument("--stage3", action="store_true", help="use the over-smoothed Stage 3 processing path")
-    parser.add_argument("--nuc-interval", type=float, default=30.0, help="automatic shutter NUC period in seconds")
+    parser.add_argument("--nuc-interval", type=float, default=120.0, help="automatic shutter NUC period in seconds")
     parser.add_argument("--cal-point", type=int, default=None, help="capture a calibration point and exit")
     parser.add_argument("--cal-celsius", type=float, default=None, help="known temperature in Celsius for --cal-point")
     parser.add_argument("--cal-roi", default="0.32,0.50,0.28,0.46", help="ROI as x0,x1,y0,y1 fractions of the 256x192 image")
@@ -840,6 +807,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cal-time", default="", help="local timestamp of the known temperature (ISO-8601)")
     parser.add_argument("--cal-file", type=Path, default=None, help="calibration JSON to read or update")
     parser.add_argument("--cal-frames", type=int, default=24, help="live frames to average for a calibration point")
+    parser.add_argument("--source", default=None, help="camera index, camera:0, or path to a recorded .npz clip")
+    parser.add_argument("--direct", action="store_true", help="use the pre-API capture loop (fallback)")
     return parser
 
 
@@ -848,7 +817,10 @@ def main(argv: list[str] | None = None) -> int:
     from kitku_thermal.capture.windows import WindowsMsmfCamera
 
     camera = WindowsMsmfCamera(index=args.index)
-    auto_nuc = AutoNucConfig(interval_s=args.nuc_interval)
+    auto_nuc = AutoNucConfig(
+        interval_s=args.nuc_interval,
+        min_interval_s=min(60.0, max(15.0, float(args.nuc_interval))),
+    )
     if args.stage1:
         stage = "stage1"
     elif args.stage2:
@@ -858,7 +830,23 @@ def main(argv: list[str] | None = None) -> int:
     else:
         stage = "stage4"
     cal_file = args.cal_file or (args.out / "calibration.json")
+    source_spec = args.source if args.source is not None else args.index
     try:
+        if args.cal_point is None and not args.auto and not args.direct:
+            from kitku_thermal.api.sources import open_source
+
+            run_interactive(
+                camera,
+                args.out,
+                palette=args.palette,
+                scale=args.scale,
+                stage=stage,
+                auto_nuc=auto_nuc,
+                cal_file=cal_file,
+                source=open_source(source_spec),
+                use_pipeline=True,
+            )
+            return 0
         camera.open()
         if args.cal_point is not None:
             if args.cal_celsius is None:
@@ -896,6 +884,7 @@ def main(argv: list[str] | None = None) -> int:
                 stage=stage,
                 auto_nuc=auto_nuc,
                 cal_file=cal_file,
+                use_pipeline=False,
             )
     finally:
         camera.close()

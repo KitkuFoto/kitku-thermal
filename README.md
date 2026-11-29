@@ -8,9 +8,10 @@ improved denoise and AGC, and approximate Celsius readings from calibration poin
 
 - `kitku_thermal.core` — NumPy only. Frame parsing, NUC, contrast, palettes.
 - `kitku_thermal.capture` — Windows Media Foundation capture (OpenCV).
-- `kitku_thermal.viewer` — OpenCV desktop window.
+- `kitku_thermal.api` — public `Pipeline` API for a live camera or a recorded clip.
+- `kitku_thermal.viewer` — OpenCV desktop window (fallback UI on top of the API).
 
-See [ALGORITHMS.md](ALGORITHMS.md) for the processing description.
+See [API.md](API.md) for the public interface and [ALGORITHMS.md](ALGORITHMS.md) for the processing description.
 
 ## Requirements
 
@@ -24,6 +25,7 @@ From the repository root, with the camera plugged in on Windows:
 
 ```
 python -m kitku_thermal.viewer.desktop
+python -m kitku_thermal.viewer.desktop --source samples/t2s_plus_shutter.npz
 ```
 
 Keys:
@@ -43,8 +45,11 @@ Keys:
 
 The viewer runs a shutter NUC automatically at startup so the first live
 image is already corrected, and keeps automatic shutter NUC enabled. It
-repeats on an interval (default 30 s, `--nuc-interval`) or when residual
-column striping grows. Press `c` to force a new shutter NUC at any time.
+repeats on an interval (default 120 s, `--nuc-interval`) with a 60 s
+minimum gap, or when true column FPN persists in still regions. A moving
+hand or other scene content does not trigger a shutter NUC. Press `c` to
+force a new shutter NUC at any time. The drift trigger can be turned off
+with the `auto_nuc_drift` parameter.
 After a shutter NUC the viewer shows approximate min/max/centre in °C
 from a Planck-style model anchored at the FPA word. If a known-temperature
 calibration point is loaded, a constant offset is applied so that point

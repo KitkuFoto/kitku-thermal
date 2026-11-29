@@ -87,10 +87,15 @@ freeze into the map.
 
 A new shutter map is taken when either:
 
-- a configurable interval has elapsed (default 30 s, with a shorter minimum
+- a configurable interval has elapsed (default 120 s, with a 60 s minimum
   gap so the live view is not interrupted constantly), or
-- the column-mean standard deviation of the already-corrected picture rises
-  above a configurable drift threshold.
+- a drift trigger is enabled and a robust high-frequency column-FPN score
+  stays above threshold for several still frames. The score is measured on
+  the NUC-corrected image before column-mean cleanup, in low-gradient
+  regions only, after a wide blur has removed scene structure. Motion
+  (a high mean absolute frame difference) resets the persistence counter.
+  A warm hand, a radiator, or other scene content must not trip this
+  trigger. The drift check can be turned off.
 
 In the desktop viewer this is automatic. The shutter is closed with the UVC
 zoom command 0x8000, frames are collected, then 0x8004 is sent so the

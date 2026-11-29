@@ -1,0 +1,386 @@
+"""Live processing pipeline: capture, NUC, render, temperature, events."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+from kitku_thermal.api.schema import default_params, params_to_options, presets, validate_params
+from kitku_thermal.api.sources import CameraSource, MockSource, open_source
+from kitku_thermal.api.snapshot import save_snapshot as _save_snapshot
+from kitku_thermal.capture.shutter import acquire_reference, collect_uniform_reference
+from kitku_thermal.core.calibration import apply_to_radiometry, load_calibration
+from kitku_thermal.core.frame import IMAGE_ROWS, parse_frame
+from kitku_thermal.core.nuc import AutoNucConfig, AutoNucState, NucReference, apply_nuc_map, nuc_due
+from kitku_thermal.core.radiometry import Radiometry, pick_body_temperature
+from kitku_thermal.core.meta import parse_meta
+from kitku_thermal.core.render import render_rgb
+
+
+StatusCallback = Callable[..., None]
+FrameCallback = Callable[["Frame"], None]
+
+
+@dataclass
+class Frame:
+    """One processed output. Arrays stay valid until the caller mutates them."""
+
+    rgb: np.ndarray
+    temp_c: np.ndarray
+    raw: np.ndarray
+    frame_id: int
+    ts: float
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+class Pipeline:
+    """Thread-safe capture and processing loop for a camera or mock clip.
+
+    Callbacks run on the worker thread. A GUI should marshal them to its
+    own thread. set_params() may be called from any thread and takes effect
+    on the next frame.
+    """
+
+    def __init__(self, source, cal_file: str | Path | None = None) -> None:
+        self._source = open_source(source)
+        self._cal_file = Path(cal_file) if cal_file else None
+        self._lock = threading.RLock()
+        self._params = default_params()
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._nuc_request = threading.Event()
+        self._uniform_request = threading.Event()
+        self._latest: Frame | None = None
+        self._status_cbs: list[StatusCallback] = []
+        self._frame_cbs: list[FrameCallback] = []
+        self._reference: NucReference | None = None
+        self._radiometry = Radiometry()
+        self._previous: np.ndarray | None = None
+        self._fpn_previous: np.ndarray | None = None
+        self._auto_nuc_state = AutoNucState()
+        self._frame_id = 0
+        self._last_nuc_at: float | None = None
+        self._started = threading.Event()
+        if self._cal_file and self._cal_file.is_file():
+            apply_to_radiometry(load_calibration(self._cal_file), self._radiometry)
+
+    def on_status(self, callback: StatusCallback) -> None:
+        self._status_cbs.append(callback)
+
+    def on_frame(self, callback: FrameCallback) -> None:
+        self._frame_cbs.append(callback)
+
+    def _emit(self, event: str, **info: Any) -> None:
+        for callback in list(self._status_cbs):
+            try:
+                callback(event, info)
+            except TypeError:
+                try:
+                    callback(event, **info)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def param_schema(self) -> list[dict]:
+        from kitku_thermal.api.schema import param_schema
+
+        return param_schema()
+
+    def get_params(self) -> dict:
+        with self._lock:
+            return dict(self._params)
+
+    def set_params(self, updates: dict) -> dict:
+        """Apply a partial parameter update from the next frame."""
+        cleaned = validate_params(updates)
+        with self._lock:
+            merged = dict(self._params)
+            if "sharpness" in cleaned:
+                name = cleaned["sharpness"]
+                preset = presets().get(name)
+                if preset:
+                    keep_units = merged.get("units")
+                    keep_emi = merged.get("emissivity")
+                    merged.update(preset)
+                    merged["units"] = keep_units
+                    merged["emissivity"] = keep_emi
+                    if "emissivity" in cleaned:
+                        pass
+            merged.update(cleaned)
+            if "emissivity" in cleaned and self._radiometry is not None:
+                self._radiometry.emissivity = float(cleaned["emissivity"])
+            self._params = merged
+            return dict(self._params)
+
+    def latest_frame(self) -> Frame | None:
+        with self._lock:
+            return self._latest
+
+    def is_running(self) -> bool:
+        return self._running
+
+    def describe(self) -> dict[str, Any]:
+        if hasattr(self._source, "describe"):
+            return self._source.describe()
+        return {"kind": getattr(self._source, "kind", "source"), "id": repr(self._source)}
+
+    def start(self) -> None:
+        with self._lock:
+            if self._running:
+                return
+            self._stop.clear()
+            self._nuc_request.clear()
+            self._started.clear()
+            self._thread = threading.Thread(target=self._run, name="kitku-thermal-pipeline", daemon=True)
+            self._running = True
+            self._thread.start()
+        # Wait briefly so a fast error is surfaced.
+        self._started.wait(timeout=8.0)
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=20.0)
+        with self._lock:
+            self._running = False
+            self._thread = None
+        try:
+            if self._source.is_open():
+                self._source.close()
+        except Exception:
+            pass
+
+    def nuc(self, mode: str = "shutter") -> None:
+        """Request a shutter NUC (default) or a uniform-scene reference."""
+        if mode == "uniform":
+            self._uniform_request.set()
+        else:
+            self._nuc_request.set()
+
+    def temp_at(self, x: float, y: float) -> float | None:
+        """Temperature at image coordinates (x column, y row) of the 256x192 field.
+
+        If the point is clearly in the current RGB display space, it is
+        mapped back to the image. The value uses the selected unit (°C/°F).
+        """
+        frame = self.latest_frame()
+        if frame is None or frame.temp_c.size == 0:
+            return None
+        temp = np.asarray(frame.temp_c, dtype=np.float32)
+        rows, cols = temp.shape
+        rgb = frame.rgb
+        rx, ry = float(x), float(y)
+        if rgb is not None and rgb.shape[0] != rows and rgb.shape[0] > 0:
+            # HUD-less rgb is a scaled copy of the image.
+            scale_y = rgb.shape[0] / float(rows)
+            scale_x = rgb.shape[1] / float(cols)
+            if rx >= cols or ry >= rows:
+                rx = rx / scale_x
+                ry = ry / scale_y
+        col = int(round(rx))
+        row = int(round(ry))
+        if not (0 <= row < rows and 0 <= col < cols):
+            return None
+        value = float(temp[row, col])
+        if not np.isfinite(value):
+            return None
+        with self._lock:
+            units = self._params.get("units", "C")
+        if units == "F":
+            return value * 9.0 / 5.0 + 32.0
+        return value
+
+    def save_snapshot(self, path: str | Path, frame: Frame | None = None, raw: bool = True) -> dict[str, str]:
+        if frame is None:
+            frame = self.latest_frame()
+        if frame is None:
+            raise RuntimeError("no frame to save")
+        return _save_snapshot(path, frame, raw=raw)
+
+    def _anchor(self, reference: NucReference, parsed) -> None:
+        info = parse_meta(parsed.meta)
+        temp, source = pick_body_temperature(info)
+        level = float(reference.level if reference.level is not None else reference.flat.mean())
+        if temp is not None:
+            self._radiometry.set_planck_shutter(level, temp, info, source=f"fpa_as_shutter:{source}")
+            with self._lock:
+                emis = self._params.get("emissivity")
+            if emis is not None:
+                self._radiometry.emissivity = float(emis)
+
+    def _do_nuc(self, open_counts: np.ndarray) -> None:
+        self._emit("nuc_running")
+        try:
+            reference, closed_parsed, report = acquire_reference(self._source, open_counts, created_at=time.time())
+            self._reference = reference
+            self._last_nuc_at = time.time()
+            self._previous = None
+            self._fpn_previous = None
+            self._auto_nuc_state = AutoNucState()
+            if closed_parsed:
+                self._anchor(reference, closed_parsed[-1])
+            self._emit(
+                "nuc_done",
+                n_frames=int(reference.n_frames),
+                method=reference.method,
+                worked=bool(report.get("worked")),
+            )
+        except Exception as exc:
+            self._emit("error", msg=str(exc))
+            self._emit("nuc_done", n_frames=0, method="", worked=False)
+
+    def _build_frame(self, raw: np.ndarray, params: dict) -> Frame:
+        parsed = parse_frame(raw)
+        nuc_on = bool(params.get("nuc_enabled", True) and params.get("apply_nuc", True))
+        options = params_to_options(params)
+        auto = AutoNucConfig(
+            interval_s=float(params.get("nuc_interval", 120.0)),
+            min_interval_s=float(params.get("nuc_min_interval", 60.0)),
+            drift_enabled=bool(params.get("auto_nuc_drift", True)),
+        )
+        now = time.time()
+        if nuc_on and params.get("auto_nuc", True) and self._reference is not None:
+            measured = apply_nuc_map(parsed.counts, self._reference, column_offset=False, replace_bad=True)
+            reason = nuc_due(
+                auto,
+                now,
+                self._last_nuc_at,
+                measured,
+                self._fpn_previous,
+                self._auto_nuc_state,
+            )
+            self._fpn_previous = measured
+            if reason in {"interval", "drift"}:
+                self._do_nuc(parsed.counts)
+                parsed = parse_frame(self._source.read())
+        result = render_rgb(
+            parsed.counts,
+            reference=self._reference if nuc_on else None,
+            previous=self._previous if options.temporal and nuc_on else None,
+            options=options,
+            radiometry=self._radiometry if self._radiometry.is_ready() else None,
+        )
+        if nuc_on and options.temporal:
+            self._previous = result.values
+        else:
+            self._previous = None
+        values = result.values
+        if self._radiometry.is_ready():
+            temp = np.asarray(self._radiometry.counts_to_c(values), dtype=np.float32)
+        else:
+            temp = np.full(values.shape, np.nan, dtype=np.float32)
+        finite = np.isfinite(temp)
+        if finite.any():
+            min_c = float(temp[finite].min())
+            max_c = float(temp[finite].max())
+            flat = np.where(finite, temp, np.inf)
+            min_idx = np.unravel_index(int(np.argmin(flat)), temp.shape)
+            flat_max = np.where(finite, temp, -np.inf)
+            max_idx = np.unravel_index(int(np.argmax(flat_max)), temp.shape)
+        else:
+            min_c = max_c = float("nan")
+            min_idx = max_idx = (values.shape[0] // 2, values.shape[1] // 2)
+        centre_c = float(temp[values.shape[0] // 2, values.shape[1] // 2])
+        stats = {
+            "min_c": min_c,
+            "max_c": max_c,
+            "center_c": centre_c,
+            "min_xy": (int(min_idx[1]), int(min_idx[0])),
+            "max_xy": (int(max_idx[1]), int(max_idx[0])),
+            "min_counts": float(result.minimum),
+            "max_counts": float(result.maximum),
+            "center_counts": float(result.centre),
+            "approximate_temp": bool(result.approximate_temp) if self._radiometry.is_ready() else True,
+        }
+        self._frame_id += 1
+        return Frame(
+            rgb=np.ascontiguousarray(result.rgb, dtype=np.uint8),
+            temp_c=temp,
+            raw=np.ascontiguousarray(parsed.full, dtype=np.uint16),
+            frame_id=self._frame_id,
+            ts=now,
+            stats=stats,
+        )
+
+    def _run(self) -> None:
+        try:
+            self._source.open()
+        except Exception as exc:
+            self._running = False
+            self._started.set()
+            self._emit("error", msg=str(exc))
+            return
+        self._emit("connected")
+        try:
+            if hasattr(self._source, "flush"):
+                self._source.flush(6)
+            first = parse_frame(self._source.read())
+            with self._lock:
+                params = dict(self._params)
+            self._started.set()
+            if params.get("nuc_enabled", True):
+                self._do_nuc(first.counts)
+            last_fps_at = time.time()
+            fps_count = 0
+            while not self._stop.is_set():
+                if self._nuc_request.is_set():
+                    self._nuc_request.clear()
+                    try:
+                        live = parse_frame(self._source.read())
+                        self._do_nuc(live.counts)
+                    except Exception as exc:
+                        self._emit("error", msg=str(exc))
+                if self._uniform_request.is_set():
+                    self._uniform_request.clear()
+                    self._emit("nuc_running")
+                    try:
+                        self._reference = collect_uniform_reference(self._source)
+                        self._last_nuc_at = time.time()
+                        self._previous = None
+                        self._fpn_previous = None
+                        self._auto_nuc_state = AutoNucState()
+                        self._emit("nuc_done", n_frames=int(self._reference.n_frames), method=self._reference.method, worked=True)
+                    except Exception as exc:
+                        self._emit("error", msg=str(exc))
+                        self._emit("nuc_done", n_frames=0, method="uniform_scene", worked=False)
+                try:
+                    raw = self._source.read()
+                except Exception as exc:
+                    self._emit("error", msg=str(exc))
+                    break
+                with self._lock:
+                    params = dict(self._params)
+                try:
+                    frame = self._build_frame(raw, params)
+                except Exception as exc:
+                    self._emit("error", msg=str(exc))
+                    continue
+                with self._lock:
+                    self._latest = frame
+                for callback in list(self._frame_cbs):
+                    try:
+                        callback(frame)
+                    except Exception:
+                        pass
+                fps_count += 1
+                now = time.time()
+                if now - last_fps_at >= 1.0:
+                    self._emit("fps", fps=fps_count / (now - last_fps_at))
+                    fps_count = 0
+                    last_fps_at = now
+        finally:
+            self._started.set()
+            try:
+                self._source.close()
+            except Exception:
+                pass
+            self._running = False
+            self._emit("disconnected")

@@ -16,6 +16,7 @@ from kitku_thermal.core.frame import (
 from kitku_thermal.core.meta import MetaInfo, parse_meta
 from kitku_thermal.core.nuc import (
     AutoNucConfig,
+    AutoNucState,
     NucReference,
     apply_column_offset,
     apply_flat_field,
@@ -35,6 +36,7 @@ from kitku_thermal.core.resize import resize
 
 __all__ = [
     "AutoNucConfig",
+    "AutoNucState",
     "FRAME_COLS",
     "FRAME_ROWS",
     "IMAGE_ROWS",
