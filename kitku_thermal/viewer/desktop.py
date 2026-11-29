@@ -494,8 +494,9 @@ def run_cal_capture(
 
     corrected = []
     for counts in live_counts:
+        # Radiometric counts use the NUC map only; residual stripe removal is a
+        # display step and could bias a vertical object such as a radiator.
         values = correct(counts, reference=reference, column_offset=False, replace_bad=True)
-        values = apply_residual_stripes(values)
         corrected.append(values)
     mean_map = np.mean(np.stack(corrected, axis=0), axis=0)
 
@@ -506,6 +507,11 @@ def run_cal_capture(
     rectangle = np.zeros(mean_map.shape, dtype=bool)
     rectangle[r0:r1, c0:c1] = True
     rect_stats = roi_stats(mean_map, rectangle)
+    residual_mean = np.mean(
+        np.stack([apply_residual_stripes(item) for item in corrected], axis=0),
+        axis=0,
+    )
+    residual_stats = roi_stats(residual_mean, mask)
 
     housing_words = [int(parse_meta(item.meta).word_193_1) for item in live_parsed]
     housing_deci = [as_deci_celsius(word) for word in housing_words]
@@ -531,6 +537,7 @@ def run_cal_capture(
         "nuc_corrected_max_counts": stats["max"],
         "n_pixels": stats["n_pixels"],
         "rectangle_mean_counts": rect_stats["mean"],
+        "residual_stripe_roi_mean_counts": residual_stats["mean"],
         "n_frames": n_live,
         "nuc_method": nuc_method,
         "shutter_frames": int(reference.n_frames),
