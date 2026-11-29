@@ -1,0 +1,22 @@
+[project]
+name = "kitku_thermal"
+version = "0.1.0"
+description = "Processing core and desktop viewer for Xinfrared / InfiRay T2S+ USB thermal cameras"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Michał (Kitku)" }]
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+desktop = ["opencv-python"]
+
+[project.scripts]
+kitku-thermal = "kitku_thermal.viewer.desktop:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["kitku_thermal*"]
