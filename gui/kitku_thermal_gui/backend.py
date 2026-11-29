@@ -88,6 +88,7 @@ class Backend(QObject):
         self._core_frame_id = -1
         self._frame_size = (0, 0)
         self._stats: dict = {}
+        self._ticks: list = []
         self._spot = None  # (nx, ny)
         self._spot_text = ""
 
@@ -464,9 +465,29 @@ class Backend(QObject):
         self._provider.set_image(rgb_to_qimage(frame.rgb))
         self._frame_size = (int(frame.temp_c.shape[1]), int(frame.temp_c.shape[0]))
         self._stats = dict(frame.stats)
+        self._ticks = self._legend_ticks(pipe)
         self._frame_id += 1
         self._refresh_stats(emit=False)
         self.frameChanged.emit()
+
+    LEGEND_INDICES = (64, 128, 192)
+
+    def _legend_ticks(self, pipe) -> list:
+        """Intermediate legend ticks: palette index -> temperature (current AGC)."""
+        ticks = []
+        lut_temp = getattr(pipe, "lut_temp", None)
+        for index in self.LEGEND_INDICES:
+            value = None
+            if index == 128:
+                value = self._stats.get("mid")
+            if not _finite(value) and lut_temp is not None:
+                try:
+                    value = lut_temp(index)
+                except Exception:
+                    value = None
+            # position from the top of the bar (hot end at the top)
+            ticks.append({"pos": 1.0 - index / 255.0, "text": self._fmt(value), "major": index == 128})
+        return ticks
 
     def _unit(self) -> str:
         unit = self._stats.get("unit") or self._params.get("units", "C")
@@ -501,6 +522,8 @@ class Backend(QObject):
             "center": self._fmt(s.get("center")),
             "minPos": norm(s.get("min_xy")),
             "maxPos": norm(s.get("max_xy")),
+            "mid": self._fmt(s.get("mid")),
+            "ticks": self._ticks,
             "approx": bool(s.get("approximate_temp", False)),
             "valid": _finite(s.get("max_c")),
             "width": w,

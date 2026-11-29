@@ -1,12 +1,12 @@
 # Integracja GUI z rdzeniem
 
-`kitku_thermal_gui` 0.2.0 ↔ `kitku_thermal` ≥ 0.4.1. GUI używa wyłącznie publicznego API rdzenia (import `kitku_thermal`), bez modułów wewnętrznych.
+`kitku_thermal_gui` 0.2.1 ↔ `kitku_thermal` ≥ 0.4.2. GUI używa wyłącznie publicznego API rdzenia (import `kitku_thermal`), bez modułów wewnętrznych.
 
 ## Uruchomienie
 
 ```powershell
-py -m pip install -r requirements.txt            # PySide6 ≥ 6.7, numpy, opencv-python
-py -m pip install -e "<ścieżka do rdzenia>[snapshots]"
+py -m pip install -e "<ścieżka do rdzenia>[snapshots]"   # najpierw rdzeń (≥ 0.4.2)
+py -m pip install -r requirements.txt                    # PySide6 ≥ 6.7, numpy, opencv-python
 py -m kitku_thermal_gui --source camera:0         # albo mock:C:\...\clip.npz, bez --source = wybór automatyczny
 ```
 
@@ -31,7 +31,8 @@ Test bez ekranu (Linux/Windows): `QT_QPA_PLATFORM=offscreen python scripts/selft
 | `palettes()` | gradienty 256×3 w liście palet i legendzie |
 | `latest_frame()` | odpytywane co 40 ms (max 25 kl/s), nowa klatka gdy zmieni się `frame_id`; bez kolejki |
 | `Frame.rgb` | obraz (dowolna skala, proporcje 4:3); skalowanie na ekran robi GPU (*Piksele / Gładko*) |
-| `Frame.stats` | `min`, `max`, `center`, `unit` (już w wybranej jednostce), `min_xy`, `max_xy` w siatce 256×192, `approximate_temp` |
+| `Frame.stats` | `min`, `max`, `center`, `mid`, `unit` (już w wybranej jednostce), `min_xy`, `max_xy` w siatce 256×192, `approximate_temp` |
+| `lut_temp(index)` | legenda: znaczniki pośrednie dla indeksów palety 64/128/192 (środek z `stats['mid']`, awaryjnie `lut_temp(128)`) |
 | `temp_at(x, y, space="sensor")` | odczyt pod kursorem i przypięty punkt |
 | `nuc()` / `nuc("uniform")` | przycisk NUC i jego menu |
 | `save_snapshot(stem, raw=True)` | przycisk „Zdjęcie”: `<katalog>/kitku_RRRRMMDD_GGMMSS.png` + `_raw.npy` |

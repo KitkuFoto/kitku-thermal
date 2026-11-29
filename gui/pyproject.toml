@@ -1,12 +1,12 @@
 [project]
 name = "kitku_thermal_gui"
-version = "0.2.0"
+version = "0.2.1"
 description = "Desktop GUI (Qt Quick) for Xinfrared / InfiRay T2S+ thermal cameras"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Michał (Kitku)", email = "73398738+KitkuFoto@users.noreply.github.com" }]
 requires-python = ">=3.10"
-dependencies = ["PySide6>=6.7", "numpy>=1.26", "kitku_thermal[snapshots]>=0.4.1"]
+dependencies = ["PySide6>=6.7", "numpy>=1.26", "kitku_thermal[snapshots]>=0.4.2"]
 
 [project.gui-scripts]
 kitku-thermal-gui = "kitku_thermal_gui.__main__:main"

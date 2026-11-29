@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: MIT
 """Desktop GUI (Qt Quick) for T2S+ thermal cameras, built on kitku_thermal."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"

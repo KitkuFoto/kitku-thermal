@@ -53,7 +53,7 @@ ApplicationWindow {
                 }
                 Legend {
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 58
+                    Layout.preferredWidth: 72
                     Layout.topMargin: 52; Layout.bottomMargin: 8
                     visible: backend.frameId > 0
                 }

@@ -167,6 +167,20 @@ def main() -> int:
     check("°C → °F", okf, f"{st_c['max']} {st_c['unit']} → {st_f['max']} {st_f['unit']}")
     be.setParam("units", "C")
 
+    # legend ticks (palette index -> temperature)
+    st = be.stats
+    ticks = sorted(st.get("ticks") or [], key=lambda t: t["pos"])  # top (hot) first
+    try:
+        vals = [float(t["text"]) for t in ticks]
+        lo, hi = float(st["min"]), float(st["max"])
+        mono = all(vals[i] > vals[i + 1] for i in range(len(vals) - 1))  # top (hot) first
+        inside = all(lo - 0.05 <= v <= hi + 0.05 for v in vals)
+        mid_ok = ticks[1]["text"] == st["mid"]
+    except (ValueError, KeyError, IndexError):
+        vals, mono, inside, mid_ok = [], False, False, False
+    check("legenda: znaczniki pośrednie", len(vals) == 3 and mono and inside and mid_ok,
+          f"{st.get('max')} | {' | '.join(t['text'] for t in ticks)} | {st.get('min')} {st.get('unit')}")
+
     # spot
     be.setSpot(0.3, 0.6)
     pump(0.2)
@@ -198,7 +212,7 @@ def main() -> int:
     be.applyPreset("normal")
     next_frame(be)
     next_frame(be)
-    pump(0.6)
+    pump(3.2)  # let the snapshot toast fade out
     win.grabWindow().save(str(out / "01_widok_domyslny.png"))
 
     be.setParam("palette", "rainbow")

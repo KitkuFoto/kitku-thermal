@@ -1,14 +1,14 @@
 # Kitku Thermal – GUI
 
-Nowoczesny podgląd kamery termowizyjnej Xinfrared T2S+ (256×192) zbudowany na rdzeniu `kitku_thermal` (≥ 0.4.1). Wszystkie ustawienia działają na żywo, bez restartu.
+Nowoczesny podgląd kamery termowizyjnej Xinfrared T2S+ (256×192) zbudowany na rdzeniu `kitku_thermal` (≥ 0.4.2). Wszystkie ustawienia działają na żywo, bez restartu.
 
 ![Widok domyślny](render/01_widok_domyslny.png)
 
 ## Uruchomienie (Windows 11, Python 3.13)
 
 ```powershell
+py -m pip install -e "..[snapshots]"           # rdzeń z katalogu nadrzędnego repozytorium
 py -m pip install -r requirements.txt
-py -m pip install -e "..\kitku_thermal[snapshots]"   # rdzeń + zapis PNG
 py -m pip install -e .                        # opcjonalnie: skrót kitku-thermal-gui
 
 py -m kitku_thermal_gui                       # pierwsza kamera albo nagranie
