@@ -82,6 +82,15 @@ python -m kitku_thermal.viewer.desktop --help
 python -m unittest discover -s tests -v
 ```
 
+## GUI
+
+The Qt Quick desktop GUI lives in `gui/` (`kitku_thermal_gui` 0.2.0) and talks
+only to this package's public API. See `gui/INTEGRATION.md`.
+
+```
+python -m kitku_thermal_gui --source samples/t2s_plus_shutter.npz
+```
+
 ## License
 
 MIT. Copyright (c) 2026 Michał (Kitku).
