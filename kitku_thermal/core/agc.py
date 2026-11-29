@@ -31,6 +31,31 @@ def unsharp(
     return img + float(amount) * detail
 
 
+def detail_split(
+    image: np.ndarray,
+    gain: float = 1.7,
+    sigma: float = 1.1,
+    core: float = 1.2,
+) -> np.ndarray:
+    """Split into a blurred base and a cored detail layer, then reassemble.
+
+    `out = base + gain * core(I - base)`. Gain 1 leaves structure unchanged
+    (aside from coring). A core of 0 applies a plain gain to every detail
+    coefficient, which is the same as unsharp with amount `gain - 1`.
+    """
+    img = np.asarray(image, dtype=np.float64)
+    gain = float(gain)
+    if abs(gain - 1.0) < 1e-12 and core <= 0:
+        return img
+    base = gaussian_blur(img, sigma=sigma)
+    detail = img - base
+    if core > 0:
+        core = float(core)
+        gate = (detail * detail) / (detail * detail + core * core)
+        detail = detail * gate
+    return base + gain * detail
+
+
 def _soft_window(values: np.ndarray, lo: float, hi: float, knee: float) -> np.ndarray:
     """Clip the floor at `lo` and compress the upper tail toward `hi`."""
     out = np.asarray(values, dtype=np.float64).copy()

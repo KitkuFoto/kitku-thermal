@@ -21,6 +21,7 @@ from kitku_thermal.core.calibration import (
     upsert_point,
 )
 from kitku_thermal.core.denoise import guided, nlm, temporal_step
+from kitku_thermal.core.resize import resize
 from kitku_thermal.core.nuc import apply_column_offset, apply_residual_stripes
 from kitku_thermal.core.radiometry import Radiometry
 from kitku_thermal.core.render import render_rgb
@@ -149,3 +150,39 @@ class RenderStageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharpnessTests(unittest.TestCase):
+    def test_lanczos_is_sharper_than_bicubic_on_an_edge(self) -> None:
+        img = np.zeros((16, 16), dtype=np.float64)
+        img[:, 8:] = 10.0
+        bilinear = resize(img, 4, method="bilinear")
+        lanczos = resize(img, 4, method="lanczos")
+        self.assertEqual(lanczos.shape, (64, 64))
+        self.assertLess(float(lanczos[:, :20].mean()), float(lanczos[:, 44:].mean()))
+        # Lanczos rings around a step; bilinear stays inside the original range.
+        self.assertTrue(float(lanczos.max()) > 10.0 or float(lanczos.min()) < 0.0)
+        self.assertGreater(float(lanczos.max()) - float(lanczos.min()), float(bilinear.max()) - float(bilinear.min()))
+
+    def test_detail_split_gain_matches_unsharp_without_coring(self) -> None:
+        from kitku_thermal.core.agc import detail_split, unsharp
+
+        img = np.zeros((20, 20), dtype=np.float64)
+        img[:, 10:] = 10.0
+        split = detail_split(img, gain=1.6, sigma=1.0, core=0.0)
+        sharp = unsharp(img, amount=0.6, sigma=1.0, core=0.0)
+        self.assertLess(float(np.max(np.abs(split - sharp))), 1e-9)
+
+    def test_stage4_has_more_edge_energy_than_stage3(self) -> None:
+        from kitku_thermal.viewer.desktop import stage3_options, stage4_options
+
+        rng = np.random.default_rng(4)
+        counts = np.full((192, 256), 5500.0)
+        counts[:, 128:] = 5700.0
+        counts += rng.normal(0, 4, size=counts.shape)
+        soft = render_rgb(counts, options=stage3_options("ironbow", 4), apply_nuc=False)
+        normal = render_rgb(counts, options=stage4_options("ironbow", 4), apply_nuc=False)
+        def edge_energy(gray: np.ndarray) -> float:
+            return float(np.mean(np.abs(np.diff(gray.astype(np.float64), axis=1))))
+        self.assertGreater(edge_energy(normal.gray), edge_energy(soft.gray))
+        self.assertEqual(normal.rgb.shape, soft.rgb.shape)

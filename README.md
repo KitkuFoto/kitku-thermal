@@ -38,6 +38,7 @@ Keys:
 - `d` — toggle temporal and spatial denoise
 - `e` — toggle detail enhancement
 - `a` — toggle plateau AGC versus percentile stretch
+- `z` — cycle sharpness presets: soft (Stage 3), normal (default), sharp
 - `h` — show help in the terminal
 
 The viewer runs a shutter NUC automatically at startup so the first live
@@ -47,10 +48,12 @@ column striping grows. Press `c` to force a new shutter NUC at any time.
 Celsius readings, when a shutter count anchor is available, are labelled
 approximate until two known-temperature points are provided.
 
-The default processing path is Stage 3 (guided spatial denoise, stronger
-static temporal averaging, residual stripe removal, highlight-safe AGC,
-and upscaling before the palette). `--stage2` and `--stage1` select the
-earlier paths.
+The default processing path is a sharper Stage 4 preset: a small-radius
+guided filter, temporal blending only on nearly still pixels, a cored
+base/detail split, and Lanczos upscaling with a light unsharp pass.
+Highlight-safe AGC and residual stripe removal are kept. Press `z` for
+soft (the older Stage 3 path), normal, or sharp. `--stage3`, `--stage2`
+and `--stage1` select the earlier paths.
 
 A known-temperature point is captured with:
 

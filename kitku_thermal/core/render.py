@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kitku_thermal.core.agc import plateau_equalize, unsharp
+from kitku_thermal.core.agc import detail_split, plateau_equalize, unsharp
 from kitku_thermal.core.contrast import scale_to_u8
 from kitku_thermal.core.denoise import spatial_denoise, temporal_step
 from kitku_thermal.core.nuc import NucReference, apply_residual_stripes, correct
@@ -64,6 +64,10 @@ class RenderOptions:
     scale: int = 1
     upscale_method: str = "bicubic"
     upscale_before_palette: bool = False
+    upscale_sharpen: float = 0.0
+    upscale_sharpen_sigma: float = 0.9
+    upscale_sharpen_core: float = 0.0
+    sharpness: str = ""
 
 
 def render_rgb(
@@ -137,14 +141,23 @@ def render_rgb(
         )
     display = values
     if opts.enhance > 0:
-        display = unsharp(
+        # base + (1 + amount) * cored(detail), so grain stays in the base
+        # only when coring is off (amount is the unsharp-style gain above 1).
+        display = detail_split(
             display,
-            amount=opts.enhance,
+            gain=1.0 + float(opts.enhance),
             sigma=opts.enhance_sigma,
             core=opts.enhance_core,
         )
     if opts.upscale_before_palette and opts.scale and opts.scale > 1:
         display = resize(display, opts.scale, method=opts.upscale_method)
+        if opts.upscale_sharpen > 0:
+            display = unsharp(
+                display,
+                amount=opts.upscale_sharpen,
+                sigma=opts.upscale_sharpen_sigma,
+                core=opts.upscale_sharpen_core,
+            )
     agc = (opts.agc or "percentile").lower()
     if agc == "plateau":
         gray, lo, hi = plateau_equalize(

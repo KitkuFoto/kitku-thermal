@@ -64,6 +64,48 @@ def _sample_bicubic(image: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarr
     return acc
 
 
+def _lanczos_weight(delta: np.ndarray, lobes: int = 3) -> np.ndarray:
+    """Lanczos kernel: sinc(x) * sinc(x/lobes) for |x| < lobes."""
+    x = np.asarray(delta, dtype=np.float64)
+    out = np.zeros_like(x, dtype=np.float64)
+    inside = np.abs(x) < float(lobes)
+    if np.any(inside):
+        x_in = x[inside]
+        out[inside] = np.sinc(x_in) * np.sinc(x_in / float(lobes))
+    return out
+
+
+def _sample_lanczos(image: np.ndarray, y: np.ndarray, x: np.ndarray, lobes: int = 3) -> np.ndarray:
+    rows, cols = image.shape[:2]
+    y0 = np.floor(y).astype(np.int32)
+    x0 = np.floor(x).astype(np.int32)
+    acc = 0.0
+    weight = 0.0
+    for j in range(-lobes + 1, lobes + 1):
+        wy = _lanczos_weight(y - (y0 + j), lobes)
+        yy = np.clip(y0 + j, 0, rows - 1)
+        row_acc = 0.0
+        row_w = 0.0
+        for i in range(-lobes + 1, lobes + 1):
+            wx = _lanczos_weight(x - (x0 + i), lobes)
+            xx = np.clip(x0 + i, 0, cols - 1)
+            if image.ndim == 2:
+                row_acc = row_acc + image[yy, xx] * wx
+                row_w = row_w + wx
+            else:
+                row_acc = row_acc + image[yy, xx] * wx[..., None]
+                row_w = row_w + wx
+        if image.ndim == 2:
+            acc = acc + row_acc * wy
+            weight = weight + row_w * wy
+        else:
+            acc = acc + row_acc * wy[..., None]
+            weight = weight + row_w * wy
+    if image.ndim == 2:
+        return acc / np.maximum(weight, 1e-12)
+    return acc / np.maximum(weight[..., None], 1e-12)
+
+
 def resize(image: np.ndarray, scale: int | float, method: str = "bicubic") -> np.ndarray:
     """Scale a 2-D or 3-D (H, W, C) image by an integer or fractional factor."""
     img = np.asarray(image)
@@ -88,6 +130,9 @@ def resize(image: np.ndarray, scale: int | float, method: str = "bicubic") -> np
     elif name in ("bicubic", "cubic"):
         src = img.astype(np.float64)
         out = _sample_bicubic(src, y, x)
+    elif name in ("lanczos", "lanczos3"):
+        src = img.astype(np.float64)
+        out = _sample_lanczos(src, y, x, lobes=3)
     else:
         raise ValueError(f"unknown resize method: {method!r}")
     if np.issubdtype(img.dtype, np.integer):

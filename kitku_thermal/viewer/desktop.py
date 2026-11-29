@@ -123,7 +123,95 @@ def stage3_options(palette: str, scale: int) -> RenderOptions:
         scale=scale,
         upscale_method="bicubic",
         upscale_before_palette=True,
+        sharpness="soft",
     )
+
+
+def sharpness_options(name: str, palette: str, scale: int) -> RenderOptions:
+    """soft keeps the Stage 3 path; normal/sharp use a lighter denoise and stronger detail."""
+    name = (name or "normal").strip().lower()
+    if name == "soft":
+        opts = stage3_options(palette, scale)
+        opts.sharpness = "soft"
+        return opts
+    if name == "sharp":
+        return RenderOptions(
+            column_offset=False,
+            residual_stripe=True,
+            residual_stripe_sigma=2.5,
+            residual_stripe_bands=4,
+            replace_bad=True,
+            apply_nuc=True,
+            temporal=True,
+            spatial=True,
+            spatial_method="guided",
+            enhance=0.9,
+            enhance_sigma=1.0,
+            enhance_core=0.8,
+            agc="plateau",
+            agc_plateau=0.0035,
+            agc_gamma=0.9,
+            agc_headroom=0.04,
+            agc_knee=0.92,
+            agc_bins=512,
+            palette=palette,
+            low=0.5,
+            high=99.9,
+            temporal_sigma=8.0,
+            temporal_w_min=0.32,
+            temporal_w_max=0.98,
+            spatial_radius=1,
+            spatial_eps=16.0,
+            scale=scale,
+            upscale_method="lanczos",
+            upscale_before_palette=True,
+            upscale_sharpen=0.40,
+            upscale_sharpen_sigma=0.8,
+            upscale_sharpen_core=0.4,
+            sharpness="sharp",
+        )
+    return RenderOptions(
+        column_offset=False,
+        residual_stripe=True,
+        residual_stripe_sigma=2.5,
+        residual_stripe_bands=4,
+        replace_bad=True,
+        apply_nuc=True,
+        temporal=True,
+        spatial=True,
+        spatial_method="guided",
+        enhance=0.7,
+        enhance_sigma=1.05,
+        enhance_core=1.2,
+        agc="plateau",
+        agc_plateau=0.0035,
+        agc_gamma=0.9,
+        agc_headroom=0.04,
+        agc_knee=0.92,
+        agc_bins=512,
+        palette=palette,
+        low=0.5,
+        high=99.9,
+        temporal_sigma=10.0,
+        temporal_w_min=0.22,
+        temporal_w_max=0.97,
+        spatial_radius=1,
+        spatial_eps=28.0,
+        scale=scale,
+        upscale_method="lanczos",
+        upscale_before_palette=True,
+        upscale_sharpen=0.28,
+        upscale_sharpen_sigma=0.85,
+        upscale_sharpen_core=0.5,
+        sharpness="normal",
+    )
+
+
+def stage4_options(palette: str, scale: int) -> RenderOptions:
+    return sharpness_options("normal", palette, scale)
+
+
+SHARPNESS_NAMES = ("soft", "normal", "sharp")
 
 
 def options_for_stage(stage: str, palette: str, scale: int) -> RenderOptions:
@@ -131,7 +219,9 @@ def options_for_stage(stage: str, palette: str, scale: int) -> RenderOptions:
         return stage1_options(palette, scale)
     if stage == "stage2":
         return stage2_options(palette, scale)
-    return stage3_options(palette, scale)
+    if stage == "stage3":
+        return stage3_options(palette, scale)
+    return stage4_options(palette, scale)
 
 
 def _compose_view(
@@ -142,6 +232,7 @@ def _compose_view(
     nuc_on: bool,
     method: str,
     scale: int,
+    sharpness: str = "",
 ) -> np.ndarray:
     import cv2
 
@@ -160,7 +251,8 @@ def _compose_view(
     if nuc_on:
         nuc_label = method or "on"
     identity = " / ".join(part for part in (parsed.model, parsed.serial) if part) or "unknown"
-    line1 = f"{identity}   palette={palette}   NUC={nuc_label}"
+    sharp = f"   z={sharpness}" if sharpness else ""
+    line1 = f"{identity}   palette={palette}   NUC={nuc_label}{sharp}"
     if result.temp_centre_c is not None:
         tag = "approx C" if result.approximate_temp else "C"
         line2 = (
@@ -593,7 +685,7 @@ def run_interactive(
     help_text = (
         "q/Esc quit  c force shutter NUC now  u uniform-scene ref\n"
         "n toggle NUC  o toggle column-offset  ,/. palette  s snapshot\n"
-        "d toggle denoise  e toggle enhance  a toggle AGC  r auto-NUC interval"
+        "d toggle denoise  e toggle enhance  a toggle AGC  z sharpness (soft/normal/sharp)"
     )
     print(help_text)
     palette_index = list(PALETTE_NAMES).index(palette) if palette in PALETTE_NAMES else 0
@@ -659,7 +751,15 @@ def run_interactive(
                 method = reference.method
             elif nuc_on:
                 method = "column-offset"
-            view = _compose_view(result, parsed, palette=options.palette, nuc_on=nuc_on, method=method, scale=1)
+            view = _compose_view(
+                result,
+                parsed,
+                palette=options.palette,
+                nuc_on=nuc_on,
+                method=method,
+                scale=1,
+                sharpness=options.sharpness,
+            )
             cv2.imshow(WINDOW_NAME, cv2.cvtColor(view, cv2.COLOR_RGB2BGR))
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
@@ -680,6 +780,13 @@ def run_interactive(
                 options.enhance = 0.0 if options.enhance > 0 else 0.5
             elif key == ord("a"):
                 options.agc = "percentile" if options.agc == "plateau" else "plateau"
+            elif key == ord("z"):
+                current = options.sharpness if options.sharpness in SHARPNESS_NAMES else "normal"
+                nxt = SHARPNESS_NAMES[(SHARPNESS_NAMES.index(current) + 1) % len(SHARPNESS_NAMES)]
+                palette_name = PALETTE_NAMES[palette_index]
+                options = sharpness_options(nxt, palette_name, scale)
+                previous = None
+                print(f"sharpness {options.sharpness}")
             elif key == ord(","):
                 palette_index = (palette_index - 1) % len(PALETTE_NAMES)
             elif key == ord("."):
@@ -716,6 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--window", action="store_true", help="in --auto mode, show the after image briefly")
     parser.add_argument("--stage1", action="store_true", help="use the simpler Stage 1 processing path")
     parser.add_argument("--stage2", action="store_true", help="use the Stage 2 processing path")
+    parser.add_argument("--stage3", action="store_true", help="use the over-smoothed Stage 3 processing path")
     parser.add_argument("--nuc-interval", type=float, default=30.0, help="automatic shutter NUC period in seconds")
     parser.add_argument("--cal-point", type=int, default=None, help="capture a calibration point and exit")
     parser.add_argument("--cal-celsius", type=float, default=None, help="known temperature in Celsius for --cal-point")
@@ -738,8 +846,10 @@ def main(argv: list[str] | None = None) -> int:
         stage = "stage1"
     elif args.stage2:
         stage = "stage2"
-    else:
+    elif args.stage3:
         stage = "stage3"
+    else:
+        stage = "stage4"
     cal_file = args.cal_file or (args.out / "calibration.json")
     try:
         camera.open()
