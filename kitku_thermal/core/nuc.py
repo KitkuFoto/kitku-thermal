@@ -122,21 +122,28 @@ def find_bad_pixels(
 
 def replace_bad_pixels(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Replace masked pixels with the median of their valid 3x3 neighbours."""
-    img = np.asarray(image, dtype=np.float64).copy()
+    img = np.asarray(image, dtype=np.float64)
     bad = np.asarray(mask, dtype=bool)
     if bad.shape != img.shape:
         raise ValueError("mask shape must match the image")
     if not bad.any():
-        return img
+        return img.copy()
     padded = np.pad(img, 1, mode="edge")
     pad_mask = np.pad(bad, 1, mode="constant", constant_values=True)
     rows, cols = np.where(bad)
-    for r, c in zip(rows, cols, strict=True):
-        window = padded[r : r + 3, c : c + 3]
-        valid = ~pad_mask[r : r + 3, c : c + 3]
-        if valid.any():
-            img[r, c] = float(np.median(window[valid]))
-    return img
+    tiles = np.stack(
+        [padded[rows + dy, cols + dx] for dy in range(3) for dx in range(3)],
+        axis=0,
+    )
+    valid = np.stack(
+        [~pad_mask[rows + dy, cols + dx] for dy in range(3) for dx in range(3)],
+        axis=0,
+    )
+    filled = np.nanmedian(np.where(valid, tiles, np.nan), axis=0)
+    out = img.copy()
+    ok = np.isfinite(filled)
+    out[rows[ok], cols[ok]] = filled[ok]
+    return out
 
 
 def build_nuc_reference(

@@ -24,7 +24,7 @@ from kitku_thermal.core import (
     to_full_frame,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 __all__ = [
     "FRAME_COLS",
@@ -59,6 +59,7 @@ from kitku_thermal.api import (
     list_devices,
     palettes,
     param_schema,
+    preset_keys,
     presets,
     save_snapshot,
 )
@@ -71,6 +72,7 @@ __all__ += [
     "list_devices",
     "palettes",
     "param_schema",
+    "preset_keys",
     "presets",
     "save_snapshot",
 ]

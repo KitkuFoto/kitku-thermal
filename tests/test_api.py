@@ -17,6 +17,7 @@ from kitku_thermal.api import (
     list_devices,
     palettes,
     param_schema,
+    preset_keys,
     presets,
     save_snapshot,
 )
@@ -88,12 +89,25 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(interval["default"], 120.0)
         minimum = next(item for item in items if item["key"] == "nuc_min_interval")
         self.assertEqual(minimum["default"], 60.0)
+        sharp = next(item for item in items if item["key"] == "sharpness")
+        self.assertIn("custom", sharp["options"])
+        self.assertIn("Własny", sharp["option_labels"]["custom"])
+        dep = next(item for item in items if item["key"] == "temporal_sigma")
+        self.assertEqual(dep["enabled_if"], {"key": "temporal", "value": True})
+        agc_p = next(item for item in items if item["key"] == "agc_plateau")
+        self.assertEqual(agc_p["enabled_if"], {"key": "agc", "value": "plateau"})
 
     def test_presets_and_palettes(self) -> None:
         named = presets()
+        self.assertEqual(set(named), {"soft", "normal", "sharp"})
+        owned = set(preset_keys())
+        self.assertTrue(owned)
         for name in ("soft", "normal", "sharp"):
-            self.assertIn(name, named)
             self.assertEqual(named[name]["sharpness"], name)
+            self.assertNotIn("palette", named[name])
+            self.assertNotIn("scale", named[name])
+            self.assertNotIn("nuc_interval", named[name])
+            self.assertTrue(owned <= set(named[name]) | {"sharpness"})
         luts = palettes()
         self.assertIn("ironbow", luts)
         for lut in luts.values():
@@ -143,6 +157,31 @@ class MockSourceTests(unittest.TestCase):
         self.assertGreater(src.shutter_end, src.shutter_start)
         devices = list_devices()
         self.assertTrue(any(item.get("kind") == "mock" and str(path) in str(item.get("path") or item.get("id")) for item in devices))
+
+    def test_default_fps_is_clip_or_25(self) -> None:
+        path = _sample_path()
+        if not path.is_file():
+            self.skipTest("recorded sample is not in the tree")
+        src = MockSource(path)
+        src.open()
+        self.addCleanup(src.close)
+        self.assertEqual(src.fps, 25.0)
+        unlimited = MockSource(path, fps=0)
+        unlimited.open()
+        self.addCleanup(unlimited.close)
+        self.assertEqual(unlimited.fps, 0.0)
+
+    def test_list_devices_mock_ids_are_unique_absolute_paths(self) -> None:
+        devices = [item for item in list_devices() if item.get("kind") == "mock"]
+        if not devices:
+            self.skipTest("no mock clips on this box")
+        ids = [item["id"] for item in devices]
+        self.assertEqual(len(ids), len(set(ids)))
+        for item in devices:
+            self.assertTrue(item["id"].startswith("mock:"))
+            path = Path(item["path"])
+            self.assertTrue(path.is_absolute())
+            self.assertEqual(item["id"], f"mock:{path}")
 
 
 class PipelineTests(unittest.TestCase):
@@ -237,6 +276,100 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(frames_seen)
         # Module-level snapshot helper accepts the last pulled frame.
         self.assertTrue(any(event == "fps" for event in names) or later.frame_id >= 1)
+
+
+class PipelineBehaviourTests(unittest.TestCase):
+    def test_sharpness_preset_does_not_clobber_palette_scale_or_nuc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _synthetic_clip(Path(tmp) / "clip.npz")
+            pipe = Pipeline(path)
+            pipe.set_params({"palette": "gray", "scale": 2, "nuc_interval": 180.0, "auto_nuc_drift": False})
+            pipe.set_params({"sharpness": "sharp"})
+            params = pipe.get_params()
+            self.assertEqual(params["sharpness"], "sharp")
+            self.assertEqual(params["palette"], "gray")
+            self.assertEqual(params["scale"], 2)
+            self.assertEqual(params["nuc_interval"], 180.0)
+            self.assertFalse(params["auto_nuc_drift"])
+            self.assertGreater(params["enhance"], 0.5)
+
+    def test_manual_preset_key_marks_sharpness_custom(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _synthetic_clip(Path(tmp) / "clip.npz")
+            pipe = Pipeline(path)
+            pipe.set_params({"sharpness": "normal"})
+            self.assertEqual(pipe.get_params()["sharpness"], "normal")
+            pipe.set_params({"enhance": 0.15})
+            self.assertEqual(pipe.get_params()["sharpness"], "custom")
+            self.assertEqual(pipe.get_params()["enhance"], 0.15)
+            pipe.set_params({"palette": "rainbow"})
+            self.assertEqual(pipe.get_params()["sharpness"], "custom")
+            self.assertEqual(pipe.get_params()["palette"], "rainbow")
+
+    def test_start_is_nonblocking_and_first_frame_is_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _synthetic_clip(Path(tmp) / "clip.npz")
+            src = MockSource(path, fps=0)
+            pipe = Pipeline(src)
+            t0 = time.perf_counter()
+            pipe.start()
+            start_ms = (time.perf_counter() - t0) * 1000
+            self.assertLess(start_ms, 100.0, msg=f"start() blocked for {start_ms:.1f} ms")
+            deadline = time.time() + 0.5
+            frame = None
+            while time.time() < deadline:
+                frame = pipe.latest_frame()
+                if frame is not None:
+                    break
+                time.sleep(0.01)
+            first_s = time.perf_counter() - t0
+            self.assertIsNotNone(frame, msg=f"no first frame in {first_s:.3f} s")
+            self.assertLess(first_s, 0.5, msg=f"first frame took {first_s:.3f} s")
+            # Units in stats; temp_c stays Celsius.
+            pipe.set_params({"units": "F"})
+            # Wait for a frame produced with the new unit if possible.
+            time.sleep(0.05)
+            later = pipe.latest_frame() or frame
+            self.assertIn("unit", later.stats)
+            if later.stats.get("unit") == "F":
+                if np.isfinite(later.stats.get("center_c", float("nan"))) and np.isfinite(later.stats.get("center", float("nan"))):
+                    self.assertAlmostEqual(
+                        later.stats["center"],
+                        later.stats["center_c"] * 9.0 / 5.0 + 32.0,
+                        places=3,
+                    )
+            sensor = pipe.temp_at(10, 10, space="sensor")
+            rgb_val = pipe.temp_at(0, 0, space="rgb")
+            if later.rgb.shape[0] > IMAGE_ROWS:
+                # (0,0) in rgb maps to the top-left sensor pixel.
+                self.assertEqual(pipe.temp_at(0, 0, space="rgb"), pipe.temp_at(0, 0, space="sensor"))
+            t1 = time.perf_counter()
+            pipe.nuc()
+            pipe.stop()
+            stop_s = time.perf_counter() - t1
+            self.assertLess(stop_s, 1.0, msg=f"stop() took {stop_s:.3f} s")
+
+    def test_stats_include_unit_and_converted_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _synthetic_clip(Path(tmp) / "clip.npz")
+            pipe = Pipeline(MockSource(path, fps=0))
+            pipe.set_params({"units": "C"})
+            pipe.start()
+            try:
+                deadline = time.time() + 2.0
+                frame = None
+                while time.time() < deadline:
+                    frame = pipe.latest_frame()
+                    if frame is not None:
+                        break
+                    time.sleep(0.01)
+                self.assertIsNotNone(frame)
+                self.assertEqual(frame.stats.get("unit"), "C")
+                self.assertIn("min", frame.stats)
+                self.assertIn("center", frame.stats)
+            finally:
+                pipe.stop()
+
 
 
 if __name__ == "__main__":

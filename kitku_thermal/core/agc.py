@@ -58,8 +58,7 @@ def detail_split(
 
 def _soft_window(values: np.ndarray, lo: float, hi: float, knee: float) -> np.ndarray:
     """Clip the floor at `lo` and compress the upper tail toward `hi`."""
-    out = np.asarray(values, dtype=np.float64).copy()
-    out = np.maximum(out, lo)
+    out = np.maximum(np.asarray(values, dtype=np.float64), lo)
     if hi <= lo:
         return out
     knee = float(knee)
@@ -68,11 +67,9 @@ def _soft_window(values: np.ndarray, lo: float, hi: float, knee: float) -> np.nd
     knee = min(max(knee, 0.5), 0.999)
     k = lo + knee * (hi - lo)
     span = max(hi - k, 1e-6)
-    over = out > k
-    if np.any(over):
-        t = (out[over] - k) / span
-        out[over] = k + span * (t / (1.0 + t))
-    return out
+    t = (out - k) / span
+    compressed = k + span * (t / (1.0 + np.maximum(t, 0.0)))
+    return np.where(out > k, compressed, out)
 
 
 def plateau_equalize(
@@ -94,8 +91,14 @@ def plateau_equalize(
     lifts them). `gamma` of 1 and `headroom` of 0 recover a plain mapping.
     """
     values = np.asarray(image, dtype=np.float64)
-    lo, hi = percentile_limits(values, p_low, p_high)
-    windowed = _soft_window(values, lo, hi, knee)
+    if values.size == 0:
+        return values.astype(np.uint8), 0.0, 1.0
+    # Limits and the histogram come from a stride sample; the LUT is applied
+    # to every pixel so the display image stays full-resolution.
+    step = 4 if min(values.shape) >= 512 else (2 if min(values.shape) >= 256 else 1)
+    sample = values[::step, ::step]
+    lo, hi = percentile_limits(sample, p_low, p_high)
+    windowed = _soft_window(sample, lo, hi, knee)
     hist, edges = np.histogram(windowed, bins=int(bins), range=(lo, hi))
     cap = max(1.0, float(plateau) * float(windowed.size))
     clipped = np.minimum(hist.astype(np.float64), cap)
@@ -109,11 +112,17 @@ def plateau_equalize(
         return gray, lo, hi
     cdf = cdf / total
     centres = 0.5 * (edges[:-1] + edges[1:])
-    mapped = np.interp(windowed.reshape(-1), centres, cdf)
+    lut_n = 1024
+    xs = np.linspace(lo, hi, lut_n, dtype=np.float64)
+    mapped = np.interp(_soft_window(xs, lo, hi, knee), centres, cdf)
     room = min(max(float(headroom), 0.0), 0.2)
     mapped = room + mapped * (1.0 - 2.0 * room)
     gamma = float(gamma) if gamma > 1e-6 else 1.0
     if abs(gamma - 1.0) > 1e-6:
         mapped = np.power(np.clip(mapped, 0.0, 1.0), gamma)
-    gray = np.clip(np.rint(mapped * 255.0), 0, 255).astype(np.uint8).reshape(values.shape)
-    return gray, lo, hi
+    lut = np.clip(np.rint(mapped * 255.0), 0, 255).astype(np.uint8)
+    scale = (lut_n - 1) / max(hi - lo, 1e-6)
+    idx = np.clip(np.rint((values - lo) * scale), 0, lut_n - 1).astype(np.int32)
+    return lut[idx], lo, hi
+
+

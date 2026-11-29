@@ -30,21 +30,45 @@ def _kernel_1d(sigma: float, radius: int) -> np.ndarray:
     return k / k.sum()
 
 
+def _cv2():
+    try:
+        import cv2
+    except ImportError:
+        return None
+    return cv2
+
+
+def _separable_convolve(image: np.ndarray, kernel: np.ndarray) -> np.ndarray:
+    """Apply a 1-D kernel along x then y without a Python pixel loop."""
+    radius = kernel.size // 2
+    pad = np.pad(image, ((0, 0), (radius, radius)), mode="edge")
+    acc = kernel[0] * pad[:, 0 : image.shape[1]]
+    for i, weight in enumerate(kernel[1:], start=1):
+        acc = acc + weight * pad[:, i : i + image.shape[1]]
+    pad = np.pad(acc, ((radius, radius), (0, 0)), mode="edge")
+    out = kernel[0] * pad[0 : image.shape[0], :]
+    for i, weight in enumerate(kernel[1:], start=1):
+        out = out + weight * pad[i : i + image.shape[0], :]
+    return out
+
+
 def gaussian_blur(image: np.ndarray, sigma: float = 1.2, radius: int | None = None) -> np.ndarray:
-    """Separable Gaussian blur."""
+    """Separable Gaussian blur. Uses OpenCV when it is installed."""
     img = np.asarray(image, dtype=np.float64)
+    sigma = float(max(sigma, 1e-6))
     if radius is None:
         radius = max(1, int(np.ceil(3.0 * sigma)))
-    kernel = _kernel_1d(sigma, radius)
-    padded = np.pad(img, ((radius, radius), (radius, radius)), mode="edge")
-    tmp = np.empty_like(img)
-    out = np.empty_like(img)
-    for row in range(img.shape[0]):
-        tmp[row] = np.convolve(padded[row + radius], kernel, mode="valid")
-    padded_t = np.pad(tmp, ((radius, radius), (0, 0)), mode="edge")
-    for col in range(img.shape[1]):
-        out[:, col] = np.convolve(padded_t[:, col], kernel, mode="valid")
-    return out
+    cv2 = _cv2()
+    if cv2 is not None and img.ndim == 2:
+        ksize = 2 * radius + 1
+        return cv2.GaussianBlur(
+            img,
+            (ksize, ksize),
+            sigmaX=sigma,
+            sigmaY=sigma,
+            borderType=cv2.BORDER_REPLICATE,
+        )
+    return _separable_convolve(img, _kernel_1d(sigma, radius))
 
 
 def box_filter(image: np.ndarray, radius: int) -> np.ndarray:

@@ -1,8 +1,30 @@
-"""Smooth 2-D upscaling (bilinear and bicubic)."""
+"""Smooth 2-D upscaling (bilinear, bicubic, Lanczos).
+
+Uses OpenCV when it is installed; a NumPy implementation is the fallback.
+"""
 
 from __future__ import annotations
 
 import numpy as np
+
+_CV2_INTER = {
+    "nearest": "INTER_NEAREST",
+    "nn": "INTER_NEAREST",
+    "bilinear": "INTER_LINEAR",
+    "linear": "INTER_LINEAR",
+    "bicubic": "INTER_CUBIC",
+    "cubic": "INTER_CUBIC",
+    "lanczos": "INTER_LANCZOS4",
+    "lanczos3": "INTER_LANCZOS4",
+}
+
+
+def _cv2():
+    try:
+        import cv2
+    except ImportError:
+        return None
+    return cv2
 
 
 def _sample_bilinear(image: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -35,7 +57,6 @@ def _sample_bilinear(image: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndar
 
 
 def _cubic(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    # Keys / Catmull-Rom weights.
     t2 = t * t
     t3 = t2 * t
     w0 = -0.5 * t3 + t2 - 0.5 * t
@@ -65,7 +86,6 @@ def _sample_bicubic(image: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarr
 
 
 def _lanczos_weight(delta: np.ndarray, lobes: int = 3) -> np.ndarray:
-    """Lanczos kernel: sinc(x) * sinc(x/lobes) for |x| < lobes."""
     x = np.asarray(delta, dtype=np.float64)
     out = np.zeros_like(x, dtype=np.float64)
     inside = np.abs(x) < float(lobes)
@@ -106,6 +126,24 @@ def _sample_lanczos(image: np.ndarray, y: np.ndarray, x: np.ndarray, lobes: int 
     return acc / np.maximum(weight[..., None], 1e-12)
 
 
+def _numpy_resize(img: np.ndarray, out_h: int, out_w: int, scale: float, name: str) -> np.ndarray:
+    ys = (np.arange(out_h, dtype=np.float64) + 0.5) / scale - 0.5
+    xs = (np.arange(out_w, dtype=np.float64) + 0.5) / scale - 0.5
+    y, x = np.meshgrid(ys, xs, indexing="ij")
+    if name in ("nearest", "nn"):
+        yy = np.clip(np.rint(y).astype(np.int32), 0, img.shape[0] - 1)
+        xx = np.clip(np.rint(x).astype(np.int32), 0, img.shape[1] - 1)
+        return img[yy, xx]
+    src = img.astype(np.float64, copy=False)
+    if name in ("bilinear", "linear"):
+        return _sample_bilinear(src, y, x)
+    if name in ("bicubic", "cubic"):
+        return _sample_bicubic(src, y, x)
+    if name in ("lanczos", "lanczos3"):
+        return _sample_lanczos(src, y, x, lobes=3)
+    raise ValueError(f"unknown resize method: {name!r}")
+
+
 def resize(image: np.ndarray, scale: int | float, method: str = "bicubic") -> np.ndarray:
     """Scale a 2-D or 3-D (H, W, C) image by an integer or fractional factor."""
     img = np.asarray(image)
@@ -116,26 +154,19 @@ def resize(image: np.ndarray, scale: int | float, method: str = "bicubic") -> np
         raise ValueError("scale must be positive")
     out_h = max(1, int(round(img.shape[0] * scale)))
     out_w = max(1, int(round(img.shape[1] * scale)))
-    ys = (np.arange(out_h, dtype=np.float64) + 0.5) / scale - 0.5
-    xs = (np.arange(out_w, dtype=np.float64) + 0.5) / scale - 0.5
-    y, x = np.meshgrid(ys, xs, indexing="ij")
     name = method.strip().lower()
-    if name in ("nearest", "nn"):
-        yy = np.clip(np.rint(y).astype(np.int32), 0, img.shape[0] - 1)
-        xx = np.clip(np.rint(x).astype(np.int32), 0, img.shape[1] - 1)
-        out = img[yy, xx]
-    elif name in ("bilinear", "linear"):
-        src = img.astype(np.float64)
-        out = _sample_bilinear(src, y, x)
-    elif name in ("bicubic", "cubic"):
-        src = img.astype(np.float64)
-        out = _sample_bicubic(src, y, x)
-    elif name in ("lanczos", "lanczos3"):
-        src = img.astype(np.float64)
-        out = _sample_lanczos(src, y, x, lobes=3)
+    cv2 = _cv2()
+    inter_name = _CV2_INTER.get(name)
+    if cv2 is not None and inter_name is not None:
+        flag = getattr(cv2, inter_name)
+        out = cv2.resize(img, (out_w, out_h), interpolation=flag)
+        if img.ndim == 2 and out.ndim == 3:
+            out = out[:, :, 0]
     else:
-        raise ValueError(f"unknown resize method: {method!r}")
+        if inter_name is None:
+            raise ValueError(f"unknown resize method: {method!r}")
+        out = _numpy_resize(img, out_h, out_w, scale, name)
     if np.issubdtype(img.dtype, np.integer):
         lo, hi = np.iinfo(img.dtype).min, np.iinfo(img.dtype).max
         return np.clip(np.rint(out), lo, hi).astype(img.dtype)
-    return out.astype(np.float64)
+    return np.asarray(out, dtype=np.float64)

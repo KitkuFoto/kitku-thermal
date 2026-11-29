@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -76,8 +77,10 @@ class MockSource:
         self.shutter_start = 0
         self.shutter_end = 0
         self.recorded_fps = 25.0
-        self.fps = 0.0 if fps is None else float(fps)
+        self._fps_override = None if fps is None else float(fps)
+        self.fps = 25.0 if fps is None else float(fps)
         self._last_read_at = 0.0
+        self._wake = threading.Event()
 
     def open(self) -> None:
         if not self.path.is_file():
@@ -103,11 +106,18 @@ class MockSource:
         self._index = 0
         self._mode = "live"
         self._open = True
-        if self.fps is None or self.fps < 0:
-            self.fps = 0.0
+        self._wake.clear()
+        if self._fps_override is None:
+            self.fps = self.recorded_fps if self.recorded_fps > 0 else 25.0
+        else:
+            self.fps = float(self._fps_override)
 
     def close(self) -> None:
         self._open = False
+        self._wake.set()
+
+    def interrupt(self) -> None:
+        self._wake.set()
 
     def is_open(self) -> bool:
         return self._open and self._frames is not None
@@ -120,7 +130,8 @@ class MockSource:
         gap = 1.0 / rate
         wait = self._last_read_at + gap - now
         if wait > 0:
-            time.sleep(wait)
+            if self._wake.wait(timeout=wait):
+                self._wake.clear()
         self._last_read_at = time.time()
 
     def _next_index(self) -> int:
@@ -216,51 +227,23 @@ def list_devices() -> list[dict[str, Any]]:
     """Return available cameras and recorded clips.
 
     Each item has at least: id, name, kind ('camera' or 'mock').
-    Camera entries also have index and backend. This does a cheap probe of
-    a few MSMF indices on Windows; a busy camera may still be listed.
+    On Windows, cameras are listed with friendly names (DirectShow / WMI)
+    and captured through MSMF. A T2S+ is marked preferred when the name
+    or USB VID:PID (04b4:0100) matches. Mock clips use a unique absolute path.
     """
     devices: list[dict[str, Any]] = []
     if sys.platform == "win32":
-        devices.append(
-            {
-                "id": "camera:0",
-                "name": "MSMF camera 0",
-                "kind": "camera",
-                "index": 0,
-                "backend": "MSMF",
-            }
-        )
-        try:
-            import cv2
+        from kitku_thermal.capture.windows_devices import list_windows_cameras
 
-            for index in range(0, 4):
-                cap = cv2.VideoCapture(index, cv2.CAP_MSMF)
-                opened = bool(cap.isOpened())
-                cap.release()
-                if not opened:
-                    continue
-                ident = f"camera:{index}"
-                if not any(item["id"] == ident for item in devices):
-                    devices.append(
-                        {
-                            "id": ident,
-                            "name": f"MSMF camera {index}",
-                            "kind": "camera",
-                            "index": index,
-                            "backend": "MSMF",
-                        }
-                    )
-                else:
-                    devices[0]["name"] = "MSMF camera 0 (present)" if index == 0 else devices[0]["name"]
-        except Exception:
-            pass
+        devices.extend(list_windows_cameras())
     for path in sample_paths():
+        resolved = path.resolve()
         devices.append(
             {
-                "id": f"mock:{path}",
-                "name": f"Replay {path.name}",
+                "id": f"mock:{resolved}",
+                "name": f"Replay {resolved.name}",
                 "kind": "mock",
-                "path": str(path),
+                "path": str(resolved),
             }
         )
     return devices

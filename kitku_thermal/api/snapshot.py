@@ -6,6 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
+_MISSING_IMAGE_LIB = (
+    "save_snapshot needs OpenCV or Pillow to write a PNG. "
+    "Install one of:  pip install opencv-python    or    pip install Pillow"
+)
+
 
 def _write_png(path: Path, rgb: np.ndarray) -> None:
     image = np.asarray(rgb)
@@ -13,18 +18,24 @@ def _write_png(path: Path, rgb: np.ndarray) -> None:
         raise ValueError("rgb must be an HxWx3 uint8 array")
     try:
         import cv2
-
-        cv2.imwrite(str(path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+    except ImportError:
+        cv2 = None
+    if cv2 is not None:
+        if not cv2.imwrite(str(path), cv2.cvtColor(image, cv2.COLOR_RGB2BGR)):
+            raise RuntimeError(f"OpenCV could not write PNG: {path}")
         return
-    except Exception:
-        pass
-    from PIL import Image
-
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError(_MISSING_IMAGE_LIB) from exc
     Image.fromarray(image, mode="RGB").save(str(path))
 
 
 def save_snapshot(path: str | Path, frame, raw: bool = True) -> dict[str, str]:
-    """Write a PNG of frame.rgb and, if raw=True, a .npy of frame.raw."""
+    """Write a PNG of frame.rgb and, if raw=True, a .npy of frame.raw.
+
+    Requires `opencv-python` (the `desktop` extra) or `Pillow`.
+    """
     dest = Path(path)
     if dest.suffix.lower() in {".png", ".npy"}:
         stem = dest.with_suffix("")

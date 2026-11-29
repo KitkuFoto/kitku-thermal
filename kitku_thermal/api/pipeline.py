@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from kitku_thermal.api.schema import default_params, params_to_options, presets, validate_params
+from kitku_thermal.api.schema import default_params, params_to_options, preset_keys, presets, validate_params
 from kitku_thermal.api.sources import CameraSource, MockSource, open_source
 from kitku_thermal.api.snapshot import save_snapshot as _save_snapshot
 from kitku_thermal.capture.shutter import acquire_reference, collect_uniform_reference
@@ -98,22 +98,38 @@ class Pipeline:
             return dict(self._params)
 
     def set_params(self, updates: dict) -> dict:
-        """Apply a partial parameter update from the next frame."""
+        """Apply a partial parameter update from the next frame.
+
+        Setting `sharpness` to a named preset applies only that preset's own
+        keys (see preset_keys()); palette, scale, and NUC/units are left
+        unchanged. If a later (or same) update changes one of those keys,
+        `sharpness` becomes `custom`.
+        """
         cleaned = validate_params(updates)
+        owned = set(preset_keys())
         with self._lock:
             merged = dict(self._params)
-            if "sharpness" in cleaned:
-                name = cleaned["sharpness"]
-                preset = presets().get(name)
+            name = cleaned.get("sharpness", merged.get("sharpness"))
+            if "sharpness" in cleaned and cleaned["sharpness"] not in {"", "custom"}:
+                preset = presets().get(cleaned["sharpness"])
                 if preset:
-                    keep_units = merged.get("units")
-                    keep_emi = merged.get("emissivity")
-                    merged.update(preset)
-                    merged["units"] = keep_units
-                    merged["emissivity"] = keep_emi
-                    if "emissivity" in cleaned:
-                        pass
-            merged.update(cleaned)
+                    for key in owned:
+                        if key in preset:
+                            merged[key] = preset[key]
+                    merged["sharpness"] = cleaned["sharpness"]
+                    name = cleaned["sharpness"]
+            for key, value in cleaned.items():
+                if key == "sharpness" and value not in {"", "custom"}:
+                    continue
+                merged[key] = value
+            if name not in {"", "custom", None} and name in presets():
+                preset = presets()[name]
+                for key in owned:
+                    if key in preset and merged.get(key) != preset[key]:
+                        merged["sharpness"] = "custom"
+                        break
+            elif cleaned.get("sharpness") == "custom":
+                merged["sharpness"] = "custom"
             if "emissivity" in cleaned and self._radiometry is not None:
                 self._radiometry.emissivity = float(cleaned["emissivity"])
             self._params = merged
@@ -141,22 +157,27 @@ class Pipeline:
             self._thread = threading.Thread(target=self._run, name="kitku-thermal-pipeline", daemon=True)
             self._running = True
             self._thread.start()
-        # Wait briefly so a fast error is surfaced.
-        self._started.wait(timeout=8.0)
 
     def stop(self) -> None:
         self._stop.set()
+        if hasattr(self._source, "interrupt"):
+            try:
+                self._source.interrupt()
+            except Exception:
+                pass
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=20.0)
-        with self._lock:
-            self._running = False
-            self._thread = None
+            thread.join(timeout=0.85)
         try:
             if self._source.is_open():
                 self._source.close()
         except Exception:
             pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.1)
+        with self._lock:
+            self._running = False
+            self._thread = None
 
     def nuc(self, mode: str = "shutter") -> None:
         """Request a shutter NUC (default) or a uniform-scene reference."""
@@ -165,26 +186,27 @@ class Pipeline:
         else:
             self._nuc_request.set()
 
-    def temp_at(self, x: float, y: float) -> float | None:
-        """Temperature at image coordinates (x column, y row) of the 256x192 field.
+    def temp_at(self, x: float, y: float, space: str = "sensor") -> float | None:
+        """Temperature at (x column, y row).
 
-        If the point is clearly in the current RGB display space, it is
-        mapped back to the image. The value uses the selected unit (°C/°F).
+        `space` is `sensor` for the 256x192 field (default) or `rgb` for
+        coordinates in the current `frame.rgb` image. The value follows
+        the selected `units` parameter (°C/°F).
         """
+        if space not in {"sensor", "rgb"}:
+            raise ValueError("space must be 'sensor' or 'rgb'")
         frame = self.latest_frame()
         if frame is None or frame.temp_c.size == 0:
             return None
         temp = np.asarray(frame.temp_c, dtype=np.float32)
         rows, cols = temp.shape
-        rgb = frame.rgb
         rx, ry = float(x), float(y)
-        if rgb is not None and rgb.shape[0] != rows and rgb.shape[0] > 0:
-            # HUD-less rgb is a scaled copy of the image.
-            scale_y = rgb.shape[0] / float(rows)
-            scale_x = rgb.shape[1] / float(cols)
-            if rx >= cols or ry >= rows:
-                rx = rx / scale_x
-                ry = ry / scale_y
+        if space == "rgb":
+            rgb = frame.rgb
+            if rgb is None or rgb.shape[0] == 0 or rgb.shape[1] == 0:
+                return None
+            rx = rx * cols / float(rgb.shape[1])
+            ry = ry * rows / float(rgb.shape[0])
         col = int(round(rx))
         row = int(round(ry))
         if not (0 <= row < rows and 0 <= col < cols):
@@ -219,7 +241,7 @@ class Pipeline:
     def _do_nuc(self, open_counts: np.ndarray) -> None:
         self._emit("nuc_running")
         try:
-            reference, closed_parsed, report = acquire_reference(self._source, open_counts, created_at=time.time())
+            reference, closed_parsed, report = acquire_reference(self._source, open_counts, created_at=time.time(), stop_event=self._stop)
             self._reference = reference
             self._last_nuc_at = time.time()
             self._previous = None
@@ -248,7 +270,7 @@ class Pipeline:
         )
         now = time.time()
         if nuc_on and params.get("auto_nuc", True) and self._reference is not None:
-            measured = apply_nuc_map(parsed.counts, self._reference, column_offset=False, replace_bad=True)
+            measured = apply_nuc_map(parsed.counts, self._reference, column_offset=False, replace_bad=False)
             reason = nuc_due(
                 auto,
                 now,
@@ -289,10 +311,26 @@ class Pipeline:
             min_c = max_c = float("nan")
             min_idx = max_idx = (values.shape[0] // 2, values.shape[1] // 2)
         centre_c = float(temp[values.shape[0] // 2, values.shape[1] // 2])
+        unit = str(params.get("units") or "C")
+        if unit == "F":
+            def _conv(celsius: float) -> float:
+                if not np.isfinite(celsius):
+                    return float("nan")
+                return celsius * 9.0 / 5.0 + 32.0
+        else:
+            unit = "C"
+
+            def _conv(celsius: float) -> float:
+                return celsius
+
         stats = {
             "min_c": min_c,
             "max_c": max_c,
             "center_c": centre_c,
+            "min": _conv(min_c),
+            "max": _conv(max_c),
+            "center": _conv(centre_c),
+            "unit": unit,
             "min_xy": (int(min_idx[1]), int(min_idx[0])),
             "max_xy": (int(max_idx[1]), int(max_idx[0])),
             "min_counts": float(result.minimum),
@@ -322,14 +360,10 @@ class Pipeline:
         try:
             if hasattr(self._source, "flush"):
                 self._source.flush(6)
-            first = parse_frame(self._source.read())
-            with self._lock:
-                params = dict(self._params)
             self._started.set()
-            if params.get("nuc_enabled", True):
-                self._do_nuc(first.counts)
             last_fps_at = time.time()
             fps_count = 0
+            pending_startup_nuc = True
             while not self._stop.is_set():
                 if self._nuc_request.is_set():
                     self._nuc_request.clear()
@@ -370,6 +404,15 @@ class Pipeline:
                         callback(frame)
                     except Exception:
                         pass
+                if pending_startup_nuc:
+                    pending_startup_nuc = False
+                    with self._lock:
+                        want_nuc = bool(self._params.get("nuc_enabled", True))
+                    if want_nuc and not self._stop.is_set():
+                        try:
+                            self._do_nuc(parse_frame(frame.raw).counts)
+                        except Exception as exc:
+                            self._emit("error", msg=str(exc))
                 fps_count += 1
                 now = time.time()
                 if now - last_fps_at >= 1.0:

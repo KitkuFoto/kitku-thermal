@@ -6,7 +6,7 @@ from dataclasses import fields
 
 from kitku_thermal.core.palettes import PALETTE_NAMES
 from kitku_thermal.core.render import RenderOptions
-from kitku_thermal.core.presets import sharpness_options, stage1_options, stage2_options
+from kitku_thermal.core.presets import sharpness_options
 
 EXTRA_DEFAULTS: dict = {
     "nuc_enabled": True,
@@ -40,11 +40,78 @@ def _normal_defaults() -> dict:
     return params
 
 
+
+OPTION_LABELS = {
+    "sharpness": {
+        "soft": "Miękki – gładki obraz",
+        "normal": "Normalny",
+        "sharp": "Ostry – więcej detalu",
+        "custom": "Własny",
+    },
+    "palette": {
+        "ironbow": "Ironbow",
+        "rainbow": "Tęcza",
+        "gray": "Skala szarości",
+        "white-hot": "Biały = gorący",
+        "black-hot": "Czarny = gorący",
+    },
+    "upscale_method": {
+        "nearest": "Najbliższy sąsiad",
+        "bilinear": "Dwuliniowa",
+        "bicubic": "Dwusześcienna",
+        "lanczos": "Lanczos",
+    },
+    "spatial_method": {
+        "guided": "Filtr prowadzony",
+        "bilateral": "Bilateralny",
+        "nlm": "Non-local means",
+    },
+    "agc": {"plateau": "Plateau (histogram)", "percentile": "Percentyle"},
+    "units": {"C": "°C", "F": "°F"},
+}
+
+ENABLED_IF = {
+    "temporal_sigma": ("temporal", True),
+    "temporal_w_min": ("temporal", True),
+    "temporal_w_max": ("temporal", True),
+    "spatial_method": ("spatial", True),
+    "spatial_radius": ("spatial", True),
+    "spatial_eps": ("spatial", True),
+    "spatial_sigma": ("spatial", True),
+    "spatial_range": ("spatial", True),
+    "residual_stripe_sigma": ("residual_stripe", True),
+    "residual_stripe_bands": ("residual_stripe", True),
+    "auto_nuc": ("nuc_enabled", True),
+    "nuc_interval": ("auto_nuc", True),
+    "nuc_min_interval": ("auto_nuc", True),
+    "auto_nuc_drift": ("auto_nuc", True),
+    "agc_plateau": ("agc", "plateau"),
+    "agc_bins": ("agc", "plateau"),
+    "low": ("agc", "percentile"),
+    "high": ("agc", "percentile"),
+    "agc_gamma": ("agc", "plateau"),
+    "agc_headroom": ("agc", "plateau"),
+    "agc_knee": ("agc", "plateau"),
+}
+
+
+def _annotate_schema(items: list[dict]) -> list[dict]:
+    """Attach display labels and enable-if dependencies."""
+    deps = {k: v for k, v in ENABLED_IF.items() if v[1] is not None}
+    for item in items:
+        if item.get("type") == "enum":
+            labels = OPTION_LABELS.get(item["key"], {})
+            item["option_labels"] = {value: labels.get(value, value) for value in item.get("options") or []}
+        dep = deps.get(item["key"])
+        if dep:
+            item["enabled_if"] = {"key": dep[0], "value": dep[1]}
+    return items
+
 def param_schema() -> list[dict]:
     """Describe every live-adjustable processing parameter."""
     d = _normal_defaults()
-    return [
-        _item("sharpness", "Ostrość (preset)", "Obraz", "enum", d["sharpness"], options=("soft", "normal", "sharp")),
+    return _annotate_schema([
+        _item("sharpness", "Ostrość (preset)", "Obraz", "enum", d["sharpness"], options=("soft", "normal", "sharp", "custom")),
         _item("palette", "Paleta", "Obraz", "enum", d["palette"], options=PALETTE_NAMES),
         _item("scale", "Skala podglądu", "Obraz", "int", d["scale"], min_v=1, max_v=8, step=1),
         _item("upscale_method", "Metoda skalowania", "Obraz", "enum", d["upscale_method"], options=("nearest", "bilinear", "bicubic", "lanczos")),
@@ -86,7 +153,7 @@ def param_schema() -> list[dict]:
         _item("agc_bins", "Pojemniki histogramu", "Kontrast", "int", d["agc_bins"], min_v=64, max_v=1024, step=64),
         _item("low", "Percentyl dolny", "Kontrast", "float", d["low"], min_v=0.0, max_v=20.0, step=0.1),
         _item("high", "Percentyl górny", "Kontrast", "float", d["high"], min_v=80.0, max_v=100.0, step=0.1),
-    ]
+    ])
 
 
 def default_params() -> dict:
@@ -102,14 +169,39 @@ def _options_to_params(opts: RenderOptions, sharpness: str = "") -> dict:
     return params
 
 
+# Keys a sharpness preset owns. palette, scale, and NUC/units stay as the user set them.
+_PRESET_EXCLUDE = {
+    "palette",
+    "scale",
+    "units",
+    "emissivity",
+    "nuc_enabled",
+    "auto_nuc",
+    "nuc_interval",
+    "nuc_min_interval",
+    "auto_nuc_drift",
+    "sharpness",
+}
+
+
+def preset_keys() -> tuple[str, ...]:
+    """Parameter keys that belong to a named sharpness preset."""
+    sample = _options_to_params(sharpness_options("normal", "ironbow", 4), "normal")
+    return tuple(key for key in sample if key not in _PRESET_EXCLUDE)
+
+
+def _preset_body(name: str) -> dict:
+    params = _options_to_params(sharpness_options(name, "ironbow", 4), name)
+    keys = ("sharpness",) + preset_keys()
+    return {key: params[key] for key in keys if key in params}
+
+
 def presets() -> dict[str, dict]:
-    """Named parameter sets. Values are complete get_params()-style dictionaries."""
+    """Named sharpness presets. Each dict contains only that preset's own keys."""
     return {
-        "soft": _options_to_params(sharpness_options("soft", "ironbow", 4), "soft"),
-        "normal": _options_to_params(sharpness_options("normal", "ironbow", 4), "normal"),
-        "sharp": _options_to_params(sharpness_options("sharp", "ironbow", 4), "sharp"),
-        "stage1": _options_to_params(stage1_options("ironbow", 4), ""),
-        "stage2": _options_to_params(stage2_options("ironbow", 4), ""),
+        "soft": _preset_body("soft"),
+        "normal": _preset_body("normal"),
+        "sharp": _preset_body("sharp"),
     }
 
 

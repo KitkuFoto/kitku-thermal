@@ -53,7 +53,7 @@ def meta_snapshot(parsed: ParsedFrame, label: str) -> dict:
     }
 
 
-def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float | None = None) -> tuple[NucReference | None, dict, list[np.ndarray], list[ParsedFrame]]:
+def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float | None = None, stop_event=None) -> tuple[NucReference | None, dict, list[np.ndarray], list[ParsedFrame]]:
     """Hold 0x8000, average frames, then request raw again so the shutter can open."""
     report: dict = {"command_close": None, "command_reopen": None, "worked": False}
     open_stats = frame_stats(open_counts)
@@ -63,12 +63,21 @@ def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float
     closed_parsed: list[ParsedFrame] = []
     deadline = time.time() + SHUTTER_HOLD_S
     while time.time() < deadline or len(closed) < SHUTTER_FRAMES:
+        if stop_event is not None and stop_event.is_set():
+            break
         camera.close_shutter()
         parsed = parse_frame(camera.read())
         closed.append(parsed.counts)
         closed_parsed.append(parsed)
         if len(closed) >= SHUTTER_FRAMES * 2:
             break
+    if not closed:
+        report["aborted"] = True
+        try:
+            report["command_reopen"] = camera.request_raw()
+        except Exception as exc:
+            report["command_reopen"] = {"error": str(exc)}
+        return None, report, closed, closed_parsed
     closed_avg = np.mean(np.stack(closed, axis=0), axis=0)
     closed_stats = frame_stats(closed_avg)
     report["closed_stats"] = closed_stats
@@ -84,6 +93,8 @@ def collect_shutter_reference(camera, open_counts: np.ndarray, created_at: float
     reopened = False
     last = closed_parsed[-1]
     while time.time() < wait_deadline:
+        if stop_event is not None and stop_event.is_set():
+            break
         parsed = parse_frame(camera.read())
         last = parsed
         diff = float(np.abs(parsed.counts.astype(np.float64) - closed_avg).mean())
@@ -108,12 +119,14 @@ def collect_uniform_reference(camera, n_frames: int = CALIBRATE_OPEN_FRAMES) -> 
     return build_nuc_reference(frames, method="uniform_scene", created_at=time.time())
 
 
-def acquire_reference(camera, open_counts: np.ndarray, created_at: float | None = None) -> tuple[NucReference, list[ParsedFrame] | None, dict]:
+def acquire_reference(camera, open_counts: np.ndarray, created_at: float | None = None, stop_event=None) -> tuple[NucReference, list[ParsedFrame] | None, dict]:
     """Prefer a confirmed closed-shutter stack, otherwise a uniform-scene average."""
     reference, report, _, closed_parsed = collect_shutter_reference(
-        camera, open_counts, created_at=created_at
+        camera, open_counts, created_at=created_at, stop_event=stop_event
     )
     if reference is None:
+        if stop_event is not None and stop_event.is_set():
+            raise RuntimeError("NUC aborted")
         reference = collect_uniform_reference(camera)
         return reference, None, report
     return reference, closed_parsed, report

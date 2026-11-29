@@ -85,4 +85,4 @@ def apply_palette(gray: np.ndarray, name: str = "ironbow") -> np.ndarray:
     image = np.asarray(gray)
     if image.dtype != np.uint8:
         raise ValueError("palette input must be uint8")
-    return palette_lut(name)[image]
+    return np.take(palette_lut(name), image, axis=0)
