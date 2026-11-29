@@ -226,9 +226,15 @@ def _anchor_radiometry(radiometry: Radiometry, reference: NucReference, parsed: 
     info = parse_meta(parsed.meta)
     temp, source = pick_body_temperature(info)
     level = float(reference.level if reference.level is not None else reference.flat.mean())
-    result = {"temp": temp, "source": source, "level": level, "meta": info.raw_words}
-    if temp is not None:
-        radiometry.set_shutter_anchor(level, temp, source)
+    # Row 193 col 1 looks like a ~40 C FPA or housing reading, not the shutter
+    # face, so it is not used as T_ref for the closed-shutter count level.
+    result = {
+        "fpa_or_housing_c": temp,
+        "fpa_source": source,
+        "shutter_level": level,
+        "meta": info.raw_words,
+        "anchored": False,
+    }
     return result
 
 
@@ -313,11 +319,7 @@ def run_auto(camera, out_dir: Path, *, palette: str, scale: int, show_window: bo
     if reference2 is not None:
         report["radiometry_anchor2"] = _anchor_radiometry(radiometry, reference2, closed_parsed2[-1])
         pairs = []
-        if reference.level is not None and report.get("radiometry_anchor", {}).get("temp") is not None:
-            pairs.append((float(reference.level), float(report["radiometry_anchor"]["temp"])))
-        if reference2.level is not None and report["radiometry_anchor2"].get("temp") is not None:
-            pairs.append((float(reference2.level), float(report["radiometry_anchor2"]["temp"])))
-        report["gain_fit"] = radiometry.estimate_gain_from_pairs(pairs)
+        report["gain_fit"] = False
         # Re-render the earlier scene with whatever gain we now have.
         if radiometry.is_ready() and compare:
             after2 = _render_state(parsed_after, reference, True, s2, previous=None, radiometry=radiometry)

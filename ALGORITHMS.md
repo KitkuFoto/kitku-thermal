@@ -158,10 +158,13 @@ T = T_ref + (I - I_ref) / G
 
 - `I` is the NUC-corrected count (and, if enabled, the denoised count).
 - `I_ref` is the mean count of a closed-shutter stack (`L` above).
-- `T_ref` is a shutter or FPA temperature taken from metadata, when a word
-  can be interpreted as a plausible camera-body temperature (typically tenths
-  of a degree Celsius). If no such word can be trusted, `T_ref` is left
-  unset.
+- `T_ref` must be the temperature of the surface the shutter counts were
+  taken against. Metadata word row 193, column 1, in tenths of a degree,
+  tracks a slowly rising value around 40 C on the development unit. That
+  matches a warm focal plane or housing, not the shutter face: closed-shutter
+  counts sit close to later room-scene counts, so the plate is near the
+  scene, not near 40 C. The word is recorded as an FPA/housing candidate
+  only and is not used as `T_ref`.
 - `G` is counts per degree Celsius. It is fitted only when two anchors at
   distinct temperatures are available (two shutter cycles whose body-temperature
   words differ, or a user-supplied known-temperature point plus the shutter
