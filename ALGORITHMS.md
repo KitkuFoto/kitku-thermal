@@ -1,8 +1,7 @@
 # Algorithms
 
-Language-neutral description of the Stage 1 processing pipeline for the
-Xinfrared / InfiRay T2S+ (and related Xtherm) USB camera. Radiometric
-conversion to degrees Celsius is out of scope here.
+Language-neutral description of the processing pipeline for the
+Xinfrared / InfiRay T2S+ (and related Xtherm) USB camera.
 
 ## Camera frame
 
@@ -25,25 +24,118 @@ byte stream, contains printable ASCII fields separated by zero bytes. On the
 unit used for development the first field is the serial number and a later
 field is the model name (for example `T2S+_A2`).
 
-## Display contrast
+Row 193 also contains IEEE-754 single-precision values packed as little-endian
+32-bit words (low 16-bit word first). On the development unit these include a
+short run of factory constants, then environment defaults of 25 C, relative
+humidity 0.45 and emissivity 0.98. Those defaults are user/environment
+parameters, not a live measurement of the focal plane. Which integer words
+track shutter or FPA temperature is established at run time by watching them
+during a closed-shutter cycle (see Radiometry).
 
-Let `I` be the 192 x 256 array of values to display (raw counts, or counts
-after NUC). Compute two percentiles:
+## Non-uniformity correction (V2)
+
+V2 units do not remove fixed-pattern noise in the camera.
+
+### Per-pixel offset map
+
+A stack of frames is taken while every pixel should be looking at the same
+thing (a closed shutter, or a user-provided uniform scene). The mean map `R`
+and its mean level `L = mean(R)` define a per-pixel offset:
 
 ```
-lo = percentile(I, p_low)
-hi = percentile(I, p_high)
+O = R - L
+I' = I - O
 ```
 
-Typical values are `p_low = 1` and `p_high = 99`. If `hi <= lo`, set
-`hi = lo + 1`. Each pixel is then scaled to 8-bit gray:
+`L` is kept as the shutter-plate count, used later for the temperature
+anchor. Several frames are averaged so that temporal noise is not frozen
+into the map.
+
+### Bad or dead pixels
+
+From the same shutter stack, a pixel is marked bad if:
+
+- its standard deviation across the stack is much smaller than the median
+  pixel standard deviation (stuck or dead), or
+- its mean is a strong spatial outlier versus the 3x3 median of its
+  neighbours.
+
+Each bad pixel in a corrected frame is replaced by the median of its valid
+3x3 neighbours.
+
+### Residual column-offset
+
+After the offset map, remaining vertical stripes are reduced by:
 
 ```
-G = clamp((I - lo) / (hi - lo), 0, 1) * 255
+for each column c:
+    I''[row, c] = I'[row, c] - (mean(I'[:, c]) - mean(I'))
 ```
 
-Percentile clipping ignores a few outliers so a single hot or dead pixel does
-not flatten the contrast of the rest of the scene.
+### Periodic and drift-triggered recals
+
+A new shutter map is taken when either:
+
+- a configurable interval has elapsed (default 30 s, with a shorter minimum
+  gap so the live view is not interrupted constantly), or
+- the column-mean standard deviation of the already-corrected picture rises
+  above a configurable drift threshold.
+
+In the desktop viewer this is automatic. The shutter is closed with the UVC
+zoom command 0x8000, frames are collected, then 0x8004 is sent so the
+shutter can open again.
+
+## Temporal and spatial denoise
+
+After NUC, two optional filters run on the count image.
+
+### Motion-adaptive temporal filter
+
+A recursive blend between the previous output `Y` and the current frame `X`:
+
+```
+d = |X - Y|
+s = exp( -d^2 / (2 sigma^2) )
+w = w_max - (w_max - w_min) * s
+Y' = (1 - w) * Y + w * X
+```
+
+When a pixel is almost unchanged, `w` is small and the history is trusted.
+When it jumps (motion or a real thermal change), `w` moves toward `w_max`
+so the new value is kept.
+
+### Edge-preserving spatial filter
+
+A small-radius bilateral filter: neighbours are weighted by spatial distance
+and by how close their value is to the centre pixel. Edges (large range
+differences) get little mixing; flat regions are smoothed.
+
+## Display contrast (AGC)
+
+A light percentile window (default 0.5 to 99.5) rejects a few outliers.
+Inside that window a plateau histogram equalisation is used: the histogram is
+built, each bin is clipped to `plateau * N` counts, leftover counts are
+spread evenly, and the cumulative distribution maps the window to 8-bit
+gray. The clip stops a large uniform area from stealing the whole tone
+curve.
+
+The Stage 1 path (simple 1st/99th percentile stretch) remains available.
+
+## Detail enhancement
+
+An unsharp term is added on the count image before AGC:
+
+```
+I_s = I + a * (I - blur(I))
+```
+
+`a = 0` disables it. The blur is a small Gaussian.
+
+## Smooth upscaling
+
+For display, the 8-bit gray image is enlarged with bicubic (Catmull-Rom)
+interpolation, then the colour palette is applied. Nearest-neighbour
+enlargement from Stage 1 remains as an option.
 
 ## Palettes
 
@@ -56,37 +148,41 @@ interpolation in RGB between neighbouring stops:
 - gray / white-hot: `R = G = B = index`
 - black-hot: the gray table reversed
 
-## Non-uniformity correction (V2)
+## Radiometry (approximate Celsius)
 
-V2 units do not remove fixed-pattern noise in the camera. Two independent
-steps are used; either may be enabled on its own.
-
-### Flat-field from a reference
-
-A reference frame `R` is an average of several frames taken while every pixel
-should be looking at the same thing (a closed shutter, or a user-provided
-uniform scene). The correction preserves the mean level of the reference:
+No vendor conversion formula is used. The model is a two-parameter line:
 
 ```
-I' = I - (R - mean(R))
+T = T_ref + (I - I_ref) / G
 ```
 
-This subtracts per-pixel offset while leaving a roughly scene-valued baseline.
-If no reference is available, this step is skipped.
+- `I` is the NUC-corrected count (and, if enabled, the denoised count).
+- `I_ref` is the mean count of a closed-shutter stack (`L` above).
+- `T_ref` is a shutter or FPA temperature taken from metadata, when a word
+  can be interpreted as a plausible camera-body temperature (typically tenths
+  of a degree Celsius). If no such word can be trusted, `T_ref` is left
+  unset.
+- `G` is counts per degree Celsius. It is fitted only when two anchors at
+  distinct temperatures are available (two shutter cycles whose body-temperature
+  words differ, or a user-supplied known-temperature point plus the shutter
+  anchor). Until then the scale is not shown as a finished calibration.
 
-### Column-offset (stripe) removal
+The on-screen minimum, maximum and centre in degrees are labelled
+"approx C" whenever this model is used. They are not a substitute for a
+calibrated thermometer.
 
-After, or instead of, the flat-field, residual vertical stripes are reduced by
-removing each column's mean relative to the image mean:
+A second known-temperature object in the scene (for example a surface
+checked with a contact probe, ice water, or a black-body) would give a
+second `(I, T)` point and make `G` a measured number rather than an
+estimate from two shutter events.
 
-```
-for each column c:
-    I''[row, c] = I'[row, c] - (mean(I'[:, c]) - mean(I'))
-```
+## Centre, min and max
 
-This assumes that, over a full 192-pixel column, most of the column-mean
-difference is fixed-pattern rather than scene structure. A strong vertical
-feature in the scene can be slightly attenuated.
+The on-screen minimum, maximum and centre readings are taken from the array
+currently being viewed (raw counts if NUC is off, corrected values if NUC is
+on). The centre is the sample at row 96, column 128 of the 192 x 256 image.
+When the radiometric model is ready, the same three samples are also shown
+in approximate Celsius.
 
 ## Shutter and other camera commands
 
@@ -102,15 +198,5 @@ Commands are sent on the UVC "Zoom, Absolute" control:
 
 On Windows, raw frames are read with the Media Foundation backend and RGB
 conversion disabled. DirectShow typically converts the packed words to an
-8-bit BGR image and destroys the 16-bit counts. Whether a given zoom value
-actually reaches the camera, and whether 0x8000 produces a mechanical click,
-is recorded at runtime from the command log and from whether the image
-becomes uniform while the shutter command is asserted. After collecting a
-shutter reference, 0x8000 is no longer sent and 0x8004 is sent once so the
-shutter can open again.
-
-## Centre, min and max
-
-The on-screen minimum, maximum and centre readings are taken from the array
-currently being viewed (raw counts if NUC is off, corrected values if NUC is
-on). The centre is the sample at row 96, column 128 of the 192 x 256 image.
+8-bit BGR image and destroys the 16-bit counts. Command success is judged
+from the image, not from the zoom read-back (which may stay at 0).

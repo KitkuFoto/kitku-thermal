@@ -1,6 +1,6 @@
 [project]
 name = "kitku_thermal"
-version = "0.1.0"
+version = "0.2.0"
 description = "Processing core and desktop viewer for Xinfrared / InfiRay T2S+ USB thermal cameras"
 readme = "README.md"
 license = { file = "LICENSE" }
