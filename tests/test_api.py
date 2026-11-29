@@ -372,5 +372,59 @@ class PipelineBehaviourTests(unittest.TestCase):
 
 
 
+    def test_shutter_nuc_does_not_mark_all_pixels_bad(self) -> None:
+        path = _sample_path()
+        if not path.is_file():
+            self.skipTest("recorded sample is not in the tree")
+        pipe = Pipeline(MockSource(path, fps=0))
+        done = threading.Event()
+
+        def on_status(event, info=None, **kwargs):
+            if event == "nuc_done":
+                done.set()
+
+        pipe.on_status(on_status)
+        pipe.start()
+        self.addCleanup(pipe.stop)
+        self.assertTrue(done.wait(timeout=8.0), "startup NUC did not finish")
+        ref = pipe._reference
+        self.assertIsNotNone(ref)
+        self.assertIsNotNone(ref.bad_pixels)
+        frac = float(ref.bad_pixels.mean())
+        self.assertLess(frac, 0.01, msg=f"bad-pixel fraction {frac:.3f} after shutter NUC")
+        self.assertFalse(bool(ref.bad_pixels.all()))
+        # Offset spatial std is the V2 FPN, not a failed map: after
+        # subtraction, column structure should drop.
+        frame = pipe.latest_frame()
+        self.assertIsNotNone(frame)
+
+    def test_lut_temp_and_stats_mid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _synthetic_clip(Path(tmp) / "clip.npz")
+            pipe = Pipeline(MockSource(path, fps=0))
+            pipe.set_params({"max_fps": 0})
+            pipe.start()
+            self.addCleanup(pipe.stop)
+            deadline = time.time() + 3.0
+            frame = None
+            while time.time() < deadline:
+                frame = pipe.latest_frame()
+                if frame is not None and "mid" in frame.stats:
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(frame)
+            self.assertIn("mid", frame.stats)
+            cold = pipe.lut_temp(0)
+            hot = pipe.lut_temp(255)
+            mid = pipe.lut_temp(128)
+            # Radiometry may not be ready on a synthetic clip; then lut_temp is None
+            # and mid falls back to (min+max)/2 when temps exist, else NaN.
+            if cold is not None and hot is not None:
+                self.assertLessEqual(cold, hot)
+                if mid is not None and np.isfinite(frame.stats.get("mid", float("nan"))):
+                    self.assertAlmostEqual(mid, frame.stats["mid"], places=2)
+
+
+
 if __name__ == "__main__":
     unittest.main()

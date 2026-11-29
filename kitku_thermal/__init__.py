@@ -24,7 +24,7 @@ from kitku_thermal.core import (
     to_full_frame,
 )
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 __all__ = [
     "FRAME_COLS",

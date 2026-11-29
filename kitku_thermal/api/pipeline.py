@@ -64,6 +64,7 @@ class Pipeline:
         self._previous: np.ndarray | None = None
         self._fpn_previous: np.ndarray | None = None
         self._auto_nuc_state = AutoNucState()
+        self._gray_to_counts: np.ndarray | None = None
         self._frame_id = 0
         self._last_nuc_at: float | None = None
         self._started = threading.Event()
@@ -220,6 +221,31 @@ class Pipeline:
             return value * 9.0 / 5.0 + 32.0
         return value
 
+    def lut_temp(self, index: float) -> float | None:
+        """Temperature for a palette index (0=cold end, 255=hot end) under the current AGC.
+
+        Follows the selected `units`. Returns None when radiometry is not ready.
+        """
+        with self._lock:
+            lut = None if self._gray_to_counts is None else np.asarray(self._gray_to_counts, dtype=np.float64)
+            units = self._params.get("units", "C")
+            radio = self._radiometry
+        if lut is None or lut.size < 2 or radio is None or not radio.is_ready():
+            return None
+        idx = int(round(float(index)))
+        idx = 0 if idx < 0 else 255 if idx > 255 else idx
+        if idx >= lut.size:
+            idx = int(lut.size - 1)
+        count = float(lut[idx])
+        if not np.isfinite(count):
+            return None
+        value = float(radio.counts_to_c(count))
+        if not np.isfinite(value):
+            return None
+        if units == "F":
+            return value * 9.0 / 5.0 + 32.0
+        return value
+
     def save_snapshot(self, path: str | Path, frame: Frame | None = None, raw: bool = True) -> dict[str, str]:
         if frame is None:
             frame = self.latest_frame()
@@ -290,6 +316,8 @@ class Pipeline:
             options=options,
             radiometry=self._radiometry if self._radiometry.is_ready() else None,
         )
+        if result.gray_to_counts is not None:
+            self._gray_to_counts = np.asarray(result.gray_to_counts, dtype=np.float64)
         if nuc_on and options.temporal:
             self._previous = result.values
         else:
@@ -330,6 +358,8 @@ class Pipeline:
             "min": _conv(min_c),
             "max": _conv(max_c),
             "center": _conv(centre_c),
+            "mid_c": float("nan"),
+            "mid": float("nan"),
             "unit": unit,
             "min_xy": (int(min_idx[1]), int(min_idx[0])),
             "max_xy": (int(max_idx[1]), int(max_idx[0])),
@@ -338,6 +368,15 @@ class Pipeline:
             "center_counts": float(result.centre),
             "approximate_temp": bool(result.approximate_temp) if self._radiometry.is_ready() else True,
         }
+        if self._radiometry.is_ready() and result.gray_to_counts is not None and result.gray_to_counts.size:
+            mid_count = float(result.gray_to_counts[min(128, result.gray_to_counts.size - 1)])
+            mid_c = float(self._radiometry.counts_to_c(mid_count))
+            stats["mid_c"] = mid_c
+            stats["mid"] = _conv(mid_c)
+        elif np.isfinite(min_c) and np.isfinite(max_c):
+            mid_c = 0.5 * (min_c + max_c)
+            stats["mid_c"] = mid_c
+            stats["mid"] = _conv(mid_c)
         self._frame_id += 1
         return Frame(
             rgb=np.ascontiguousarray(result.rgb, dtype=np.uint8),
@@ -365,6 +404,7 @@ class Pipeline:
             fps_count = 0
             pending_startup_nuc = True
             while not self._stop.is_set():
+                loop_t0 = time.perf_counter()
                 if self._nuc_request.is_set():
                     self._nuc_request.clear()
                     try:
@@ -419,6 +459,11 @@ class Pipeline:
                     self._emit("fps", fps=fps_count / (now - last_fps_at))
                     fps_count = 0
                     last_fps_at = now
+                cap = float(params.get("max_fps") or 0.0)
+                if cap > 0:
+                    remain = (1.0 / cap) - (time.perf_counter() - loop_t0)
+                    if remain > 0:
+                        self._stop.wait(timeout=remain)
         finally:
             self._started.set()
             try:

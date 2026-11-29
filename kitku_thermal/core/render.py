@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kitku_thermal.core.agc import detail_split, plateau_equalize, unsharp
+from kitku_thermal.core.agc import detail_split, linear_gray_to_counts, plateau_equalize, unsharp
 from kitku_thermal.core.contrast import scale_to_u8
 from kitku_thermal.core.denoise import spatial_denoise, temporal_step
 from kitku_thermal.core.nuc import NucReference, apply_residual_stripes, correct
@@ -29,6 +29,7 @@ class RenderResult:
     temp_max_c: float | None = None
     temp_centre_c: float | None = None
     approximate_temp: bool = True
+    gray_to_counts: np.ndarray | None = None
 
 
 @dataclass
@@ -160,7 +161,7 @@ def render_rgb(
             )
     agc = (opts.agc or "percentile").lower()
     if agc == "plateau":
-        gray, lo, hi = plateau_equalize(
+        gray, lo, hi, gray_to_counts = plateau_equalize(
             display,
             bins=opts.agc_bins,
             plateau=opts.agc_plateau,
@@ -169,9 +170,11 @@ def render_rgb(
             gamma=opts.agc_gamma,
             headroom=opts.agc_headroom,
             knee=opts.agc_knee,
+            return_inverse=True,
         )
     else:
         gray, lo, hi = scale_to_u8(display, low=opts.low, high=opts.high)
+        gray_to_counts = linear_gray_to_counts(lo, hi)
     if (not opts.upscale_before_palette) and opts.scale and opts.scale > 1:
         gray = resize(gray, opts.scale, method=opts.upscale_method)
     rgb = apply_palette(gray, opts.palette)
@@ -197,4 +200,5 @@ def render_rgb(
         temp_max_c=tmax,
         temp_centre_c=tcentre,
         approximate_temp=approx,
+        gray_to_counts=np.asarray(gray_to_counts, dtype=np.float64),
     )

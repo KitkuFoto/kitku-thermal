@@ -72,6 +72,32 @@ def _soft_window(values: np.ndarray, lo: float, hi: float, knee: float) -> np.nd
     return np.where(out > k, compressed, out)
 
 
+
+def invert_tone_curve(counts: np.ndarray, grays: np.ndarray) -> np.ndarray:
+    """Map each 8-bit palette index to a count value along a monotone curve."""
+    xs = np.asarray(counts, dtype=np.float64).reshape(-1)
+    gs = np.clip(np.rint(np.asarray(grays, dtype=np.float64).reshape(-1)), 0, 255)
+    order = np.argsort(gs, kind="mergesort")
+    gs_s = gs[order]
+    xs_s = xs[order]
+    # Midpoint count for each gray that appears; interpolate the gaps.
+    inv = np.full(256, np.nan, dtype=np.float64)
+    uniq, start, count = np.unique(gs_s, return_index=True, return_counts=True)
+    for value, i0, n in zip(uniq.astype(int), start, count, strict=True):
+        segment = xs_s[i0 : i0 + n]
+        inv[int(value)] = 0.5 * (float(segment[0]) + float(segment[-1]))
+    ok = np.isfinite(inv)
+    if ok.any() and not ok.all():
+        inv[~ok] = np.interp(np.flatnonzero(~ok), np.flatnonzero(ok), inv[ok])
+    elif not ok.any() and xs.size:
+        inv[:] = float(xs[0])
+    return inv
+
+
+def linear_gray_to_counts(lo: float, hi: float) -> np.ndarray:
+    return float(lo) + np.arange(256, dtype=np.float64) * ((float(hi) - float(lo)) / 255.0)
+
+
 def plateau_equalize(
     image: np.ndarray,
     bins: int = 512,
@@ -81,7 +107,8 @@ def plateau_equalize(
     gamma: float = 0.9,
     headroom: float = 0.04,
     knee: float = 0.92,
-) -> tuple[np.ndarray, float, float]:
+    return_inverse: bool = False,
+) -> tuple:
     """Plateau histogram equalisation to uint8, with highlight headroom.
 
     Each histogram bin is clipped to `plateau * N` counts so a large uniform
@@ -123,6 +150,9 @@ def plateau_equalize(
     lut = np.clip(np.rint(mapped * 255.0), 0, 255).astype(np.uint8)
     scale = (lut_n - 1) / max(hi - lo, 1e-6)
     idx = np.clip(np.rint((values - lo) * scale), 0, lut_n - 1).astype(np.int32)
-    return lut[idx], lo, hi
+    gray = lut[idx]
+    if not return_inverse:
+        return gray, lo, hi
+    return gray, lo, hi, invert_tone_curve(xs, lut)
 
 

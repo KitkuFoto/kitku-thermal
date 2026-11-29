@@ -175,9 +175,12 @@ class MockSource:
         return frames
 
     def close_shutter(self) -> dict[str, Any]:
-        self._mode = "shutter"
-        if self.shutter_end > self.shutter_start:
-            self._index = self.shutter_start
+        # A real camera is told to hold the shutter on every call. Rewinding
+        # the clip each time would make the NUC stack 64 copies of one frame.
+        if self._mode != "shutter":
+            self._mode = "shutter"
+            if self.shutter_end > self.shutter_start:
+                self._index = self.shutter_start
         return {"event": "zoom", "value": 0x8000, "value_hex": "0x8000", "set_ok": True, "note": "mock close shutter"}
 
     def request_raw(self) -> dict[str, Any]:

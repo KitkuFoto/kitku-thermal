@@ -1,6 +1,6 @@
 # kitku_thermal public API
 
-Version 0.4.1. This is the processing core used by a GUI (`kitku_thermal_gui` or the bundled OpenCV viewer). Callbacks run on the worker thread; a GUI must marshal them to its own thread. Parameter changes are thread-safe and take effect on the next frame.
+Version 0.4.2. This is the processing core used by a GUI (`kitku_thermal_gui` or the bundled OpenCV viewer). Callbacks run on the worker thread; a GUI must marshal them to its own thread. Parameter changes are thread-safe and take effect on the next frame.
 
 ## Devices and sources
 
@@ -13,7 +13,7 @@ list_devices()  # [{"id", "name", "kind": "camera"|"mock", ...}, ...]
 `Pipeline(source, cal_file=None)` accepts a source object, a camera index, `"camera:0"`, a path to a `.npz` / `.npy` clip, or `"mock:/path/to/clip.npz"`.
 
 - **Camera** (Windows): Media Foundation (MSMF), packed 196×256 `uint16`. Do not use DirectShow for capture. `list_devices()` reports friendly names (DirectShow / WMI) and marks a T2S+ when the name or USB VID:PID `04b4:0100` matches (`preferred: true`).
-- **MockSource(path, loop=True, fps=None)**: replays a recorded clip. The default `fps` is the clip's own `fps` if it is positive, otherwise **25**. Pass `fps=0` to replay as fast as the reader pulls (useful in tests).
+- **MockSource(path, loop=True, fps=None)**: replays a recorded clip. The default `fps` is the clip's own `fps` if it is positive, otherwise **25**. Pass `fps=0` to replay as fast as the reader pulls (useful in tests). The pipeline parameter `max_fps` (default 30, `0` = unlimited) caps processing in that case so a fast mock does not spin the CPU.
 
 Clip format (`.npz`):
 
@@ -77,6 +77,7 @@ Auto NUC defaults: a shutter NUC after the first frame, then a periodic interval
 frame = pipe.latest_frame()   # pull; no queue; None until the first frame
 pipe.on_frame(lambda frame: ...)
 pipe.temp_at(x, y, space="sensor")  # or space="rgb"
+pipe.lut_temp(index)              # palette index 0–255 → temperature (current AGC)
 pipe.save_snapshot(path, frame=None, raw=True)  # PNG + optional `_raw.npy`
 ```
 
@@ -95,13 +96,14 @@ pipe.save_snapshot(path, frame=None, raw=True)  # PNG + optional `_raw.npy`
 
 - `min_c`, `max_c`, `center_c` — always Celsius
 - `min`, `max`, `center` — same readings in the selected `units`
+- `mid_c`, `mid` — temperature at palette index 128 (current AGC), Celsius and selected `units`
 - `unit` — `"C"` or `"F"`
 - `min_xy`, `max_xy` — (column, row) in the 256×192 image
 - `min_counts`, `max_counts`, `center_counts`, `approximate_temp`
 
 `latest_frame()` does not consume the frame. Each `Frame` holds its own arrays.
 
-`temp_at(x, y, space="sensor")` uses the 256×192 field. With `space="rgb"`, `(x, y)` are coordinates in the current `frame.rgb` image and are mapped back to the sensor. The returned value follows `units`.
+`temp_at(x, y, space="sensor")` uses the 256×192 field. With `space="rgb"`, `(x, y)` are coordinates in the current `frame.rgb` image and are mapped back to the sensor. `lut_temp(index)` maps a palette / AGC index (`0` = cold end, `255` = hot) to the same unit; useful for a colour legend. Both return `None` when the value is unavailable.
 
 `save_snapshot(path, frame, raw=True)` writes `path` with a `.png` suffix and, when `raw=True`, `path_raw.npy`. Also available as `Pipeline.save_snapshot`. Writing a PNG requires **opencv-python** (the `desktop` or `snapshots` extra) or **Pillow**. If neither is installed, the call raises `RuntimeError` with install instructions.
 

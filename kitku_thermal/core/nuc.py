@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
+
+logger = logging.getLogger("kitku_thermal")
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,12 @@ def find_bad_pixels(
     mean = stack.mean(axis=0)
     std = stack.std(axis=0)
     med_std = float(np.median(std))
-    stuck = std < (std_ratio * max(med_std, 1e-3))
+    # A stack of identical frames has ~0 temporal std everywhere; that is
+    # not evidence that every pixel is stuck.
+    if med_std < 1e-3:
+        stuck = np.zeros(std.shape, dtype=bool)
+    else:
+        stuck = std < (std_ratio * med_std)
     # 3x3 median of the mean map, ignoring the centre, for spatial outliers.
     padded = np.pad(mean, 1, mode="edge")
     tiles = np.stack(
@@ -127,6 +135,8 @@ def replace_bad_pixels(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
     if bad.shape != img.shape:
         raise ValueError("mask shape must match the image")
     if not bad.any():
+        return img.copy()
+    if bad.all():
         return img.copy()
     padded = np.pad(img, 1, mode="edge")
     pad_mask = np.pad(bad, 1, mode="constant", constant_values=True)
@@ -159,6 +169,16 @@ def build_nuc_reference(
     level = float(flat.mean())
     offset = flat - level
     bad = find_bad_pixels(stack) if stack.shape[0] >= 2 else np.zeros(flat.shape, dtype=bool)
+    max_frac = 0.01
+    n_bad = int(bad.sum())
+    if bad.size and n_bad / bad.size > max_frac:
+        logger.warning(
+            "bad-pixel detection failed (%d/%d pixels marked, %.1f%%); ignoring the mask",
+            n_bad,
+            int(bad.size),
+            100.0 * n_bad / bad.size,
+        )
+        bad = np.zeros(flat.shape, dtype=bool)
     return NucReference(
         flat=flat,
         method=method,

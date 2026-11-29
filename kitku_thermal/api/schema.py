@@ -14,6 +14,7 @@ EXTRA_DEFAULTS: dict = {
     "nuc_interval": 120.0,
     "nuc_min_interval": 60.0,
     "auto_nuc_drift": True,
+    "max_fps": 30.0,
     "emissivity": 0.98,
     "units": "C",
 }
@@ -114,6 +115,7 @@ def param_schema() -> list[dict]:
         _item("sharpness", "Ostrość (preset)", "Obraz", "enum", d["sharpness"], options=("soft", "normal", "sharp", "custom")),
         _item("palette", "Paleta", "Obraz", "enum", d["palette"], options=PALETTE_NAMES),
         _item("scale", "Skala podglądu", "Obraz", "int", d["scale"], min_v=1, max_v=8, step=1),
+        _item("max_fps", "Limit klatek (0 = bez limitu)", "Obraz", "float", d["max_fps"], min_v=0.0, max_v=120.0, step=1.0),
         _item("upscale_method", "Metoda skalowania", "Obraz", "enum", d["upscale_method"], options=("nearest", "bilinear", "bicubic", "lanczos")),
         _item("upscale_before_palette", "Skaluj przed paletą", "Obraz", "bool", d["upscale_before_palette"]),
         _item("units", "Jednostka", "Temperatura", "enum", d["units"], options=("C", "F")),
@@ -180,6 +182,7 @@ _PRESET_EXCLUDE = {
     "nuc_interval",
     "nuc_min_interval",
     "auto_nuc_drift",
+    "max_fps",
     "sharpness",
 }
 

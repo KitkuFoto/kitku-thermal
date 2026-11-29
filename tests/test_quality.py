@@ -116,6 +116,16 @@ class NucMapTests(unittest.TestCase):
         filled = replace_bad_pixels(image, mask)
         self.assertGreater(float(filled[2, 3]), 80.0)
 
+    def test_identical_stack_does_not_mark_all_pixels_bad(self) -> None:
+        # A NUC stack of the same frame has no temporal variance; marking
+        # every pixel as stuck would make replace_bad_pixels a no-op at
+        # a very high cost.
+        frame = np.arange(24 * 32, dtype=np.float64).reshape(24, 32)
+        stack = np.stack([frame] * 8, axis=0)
+        ref = build_nuc_reference(stack, method="shutter")
+        self.assertFalse(bool(ref.bad_pixels.all()))
+        self.assertLessEqual(float(ref.bad_pixels.mean()), 0.01)
+
     def test_nuc_due_interval_and_min(self) -> None:
         cfg = AutoNucConfig(interval_s=10.0, min_interval_s=4.0, drift_enabled=False)
         self.assertEqual(nuc_due(cfg, 1.0, None), "missing")
