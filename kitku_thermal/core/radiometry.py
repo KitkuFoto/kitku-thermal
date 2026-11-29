@@ -70,8 +70,10 @@ def atmosphere_transmission(
     air_k = float(air_c) + 273.15
     if air_k < 1.0:
         air_k = 298.15
-    damp = math.exp(float(kc) * (1.0 - 273.15 / air_k))
+    kc_term = min(max(float(kc) * (1.0 - 273.15 / air_k), -20.0), 20.0)
+    damp = math.exp(kc_term)
     optical = (float(ka) + float(kb) * math.sqrt(humidity) * damp) * math.sqrt(distance_m)
+    optical = min(max(optical, -20.0), 20.0)
     tau = math.exp(-optical)
     return min(max(tau, 1e-4), 1.0)
 
@@ -165,11 +167,14 @@ class Radiometry:
         self.apply_scene_offsets()
 
     def _cal_atmosphere(self, info: MetaInfo) -> tuple[float, float, float]:
-        # Factory order logged as a, b, ka, kb, kc in row 193.
-        floats = list(info.cal_floats)
-        if len(floats) >= 5:
-            return float(floats[2]), float(floats[3]), float(floats[4])
-        return -1.0e-5, 0.0082, 0.72
+        # Published factory set is a, b, ka, kb, kc. Pick ka/kb/kc by magnitude
+        # so a stray constant cannot overflow the transmission exponential.
+        defaults = (-1.0e-5, 0.0082, 0.72)
+        floats = [float(v) for v in info.cal_floats]
+        ka = next((v for v in floats if -0.01 <= v < 0 and abs(v) < 0.01), defaults[0])
+        kb = next((v for v in floats if 0.001 <= v <= 0.05), defaults[1])
+        kc = next((v for v in floats if 0.3 <= v <= 1.5 and abs(v - kb) > 1e-6), defaults[2])
+        return ka, kb, kc
 
     def add_point(self, counts: float, celsius: float) -> None:
         self.points.append((float(counts), float(celsius)))
