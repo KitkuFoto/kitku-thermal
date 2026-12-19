@@ -17,10 +17,41 @@ def _prepare_env() -> None:
     os.environ.setdefault("QT_QUICK_CONTROLS_MATERIAL_THEME", "Dark")
 
 
+def _preload_qt_libraries() -> None:
+    """Load PySide6's Qt DLLs by full path under the Microsoft Store Python.
+
+    That interpreter runs in an app container that ignores PATH, so the Qt
+    Quick plugins under qml/ cannot find Qt6Quick.dll and friends next to
+    the PySide6 package. Loading them up front lets the plugins resolve.
+    """
+    if sys.platform != "win32":
+        return
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    if "WindowsApps" not in base:
+        return
+    import ctypes
+    import PySide6
+
+    root = Path(PySide6.__file__).resolve().parent
+    pending = sorted(root.glob("Qt6*.dll"))
+    # Dependencies between the DLLs make the order matter; retry until stable.
+    while pending:
+        failed = []
+        for path in pending:
+            try:
+                ctypes.WinDLL(str(path))
+            except OSError:
+                failed.append(path)
+        if len(failed) == len(pending):
+            break
+        pending = failed
+
+
 def create_app(argv=None, *, source: str | None = None, cal_file: str | None = None,
                mock_fps: float | None = None, snapshot_dir: str | None = None, scan: bool = True):
     """Build (app, engine, backend). The caller runs app.exec()."""
     _prepare_env()
+    _preload_qt_libraries()
     from PySide6.QtGui import QFont, QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
