@@ -12,7 +12,7 @@ list_devices()  # [{"id", "name", "kind": "camera"|"mock", ...}, ...]
 
 `Pipeline(source, cal_file=None)` accepts a source object, a camera index, `"camera:0"`, a path to a `.npz` / `.npy` clip, or `"mock:/path/to/clip.npz"`.
 
-- **Camera** (Windows): Media Foundation (MSMF), packed 196×256 `uint16`. Do not use DirectShow for capture. `list_devices()` reports friendly names (DirectShow / WMI) and marks a T2S+ when the name or USB VID:PID `04b4:0100` matches (`preferred: true`).
+- **Camera** (Windows): Media Foundation (MSMF), packed 196×256 `uint16`. Do not use DirectShow for capture. `list_devices()` reports friendly names (DirectShow / WMI) and marks a T2S+ when the name or USB VID:PID `04b4:0100` or `3474:6002` matches (`preferred: true`).
 - **MockSource(path, loop=True, fps=None)**: replays a recorded clip. The default `fps` is the clip's own `fps` if it is positive, otherwise **25**. Pass `fps=0` to replay as fast as the reader pulls (useful in tests). The pipeline parameter `max_fps` (default 30, `0` = unlimited) caps processing in that case so a fast mock does not spin the CPU.
 
 Clip format (`.npz`):

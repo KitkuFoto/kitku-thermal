@@ -426,5 +426,15 @@ class PipelineBehaviourTests(unittest.TestCase):
 
 
 
+class UsbIdTests(unittest.TestCase):
+    def test_known_t2s_usb_ids_are_preferred(self) -> None:
+        from kitku_thermal.capture.windows_devices import _parse_vid_pid, _preferred
+        vid, pid = _parse_vid_pid(r"USB\VID_3474&PID_6002&MI_00\8&84D9AFA&0&0000")
+        self.assertEqual((vid.lower(), pid.lower()), ("3474", "6002"))
+        self.assertTrue(_preferred("USB Camera", vid, pid))
+        self.assertTrue(_preferred("USB Camera", "04B4", "0100"))
+        self.assertFalse(_preferred("USB Camera", "046d", "0825"))
+
+
 if __name__ == "__main__":
     unittest.main()

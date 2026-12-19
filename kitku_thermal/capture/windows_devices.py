@@ -8,14 +8,14 @@ import subprocess
 import sys
 from typing import Any
 
-_T2S_VID = "04b4"
-_T2S_PID = "0100"
+# Known USB IDs of T2S+ units (older and newer firmware / board revisions).
+_T2S_IDS = {("04b4", "0100"), ("3474", "6002")}
 _NAME_HINT = re.compile(r"T2S|InfiRay|Xinfrared|Infiray|IR\s*Camera|Thermal", re.I)
 _VIDPID = re.compile(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})")
 
 
 def _preferred(name: str, vid: str, pid: str) -> bool:
-    if vid.lower() == _T2S_VID and pid.lower() == _T2S_PID:
+    if (vid.lower(), pid.lower()) in _T2S_IDS:
         return True
     return bool(_NAME_HINT.search(name or ""))
 

@@ -232,7 +232,7 @@ def list_devices() -> list[dict[str, Any]]:
     Each item has at least: id, name, kind ('camera' or 'mock').
     On Windows, cameras are listed with friendly names (DirectShow / WMI)
     and captured through MSMF. A T2S+ is marked preferred when the name
-    or USB VID:PID (04b4:0100) matches. Mock clips use a unique absolute path.
+    or USB VID:PID (04b4:0100 or 3474:6002) matches. Mock clips use a unique absolute path.
     """
     devices: list[dict[str, Any]] = []
     if sys.platform == "win32":
