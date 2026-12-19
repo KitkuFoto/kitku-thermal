@@ -18,7 +18,7 @@ def _probe_dir() -> Path:
     if env:
         return Path(env)
     here = Path(__file__).resolve()
-    for path in (here.parents[1].parent / "probe", here.parents[2]):
+    for path in (here.parent / "data",):
         if (path / "msmf_f00_u16.npy").is_file():
             return path
     raise FileNotFoundError("could not find msmf_f00_u16.npy")

@@ -13,7 +13,7 @@ py -m pip install -e .                        # opcjonalnie: skrót kitku-therma
 
 py -m kitku_thermal_gui                       # pierwsza kamera albo nagranie
 py -m kitku_thermal_gui --source camera:0
-py -m kitku_thermal_gui --source mock:C:\sciezka\t2s_plus_shutter_full.npz
+py -m kitku_thermal_gui --source mock:..\samples\t2s_plus_shutter.npz
 ```
 
 Opcje: `--cal plik.json` (kalibracja), `--mock-fps N` (tempo nagrania; domyślnie z pliku albo 25), `--snapshot-dir` (domyślnie *Obrazy\Kitku Thermal*). Jest też `run.bat`.
@@ -43,7 +43,7 @@ GUI korzysta wyłącznie z publicznego API `kitku_thermal`, więc rdzeń można 
 ## Test bez ekranu
 
 ```bash
-QT_QPA_PLATFORM=offscreen python scripts/selftest.py --clip samples/t2s_plus_shutter_full.npz
+QT_QPA_PLATFORM=offscreen python scripts/selftest.py            # domyślnie ../samples/t2s_plus_shutter.npz
 ```
 
 ## Licencja

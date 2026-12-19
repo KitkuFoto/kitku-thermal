@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Headless self-test of the GUI against a recorded clip.
 
-    QT_QPA_PLATFORM=offscreen python scripts/selftest.py --clip samples/t2s_plus_shutter_full.npz
+    QT_QPA_PLATFORM=offscreen python scripts/selftest.py [--clip clip.npz]
 
 Checks live parameter changes, presets, palette switch, NUC, snapshot and
 units, then renders screenshots into render/.

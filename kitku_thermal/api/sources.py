@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import os
 from pathlib import Path
 from typing import Any
 
@@ -209,9 +210,9 @@ class MockSource:
 def sample_paths() -> list[Path]:
     """Known locations of recorded clips, if present."""
     here = Path(__file__).resolve()
-    roots = [
-        here.parents[2] / "samples",  # repo samples/
-    ]
+    roots = [here.parents[2] / "samples"]  # repo samples/
+    extra = os.environ.get("KITKU_THERMAL_SAMPLES", "")
+    roots += [Path(item) for item in extra.split(os.pathsep) if item]
     found: list[Path] = []
     seen = set()
     for root in roots:

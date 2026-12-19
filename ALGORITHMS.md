@@ -55,10 +55,13 @@ into the map.
 
 From the same shutter stack, a pixel is marked bad if:
 
-- its standard deviation across the stack is much smaller than the median
-  pixel standard deviation (stuck or dead), or
+- it is stuck: its reading repeats between consecutive shutter frames in
+  at least 90% of the steps (stacks of 8 frames or more), or
 - its mean is a strong spatial outlier versus the 3x3 median of its
-  neighbours.
+  neighbours (more than 8 robust MAD spreads).
+
+If more than 1% of the sensor would be marked, detection is treated as
+failed and the mask is ignored.
 
 Each bad pixel in a corrected frame is replaced by the median of its valid
 3x3 neighbours.
@@ -66,18 +69,22 @@ Each bad pixel in a corrected frame is replaced by the median of its valid
 ### Residual column-offset
 
 A full subtraction of each column mean also dims a real vertical object
-(a radiator, a doorway). The older path still does that:
+(a radiator, a doorway). The simplest option still does that:
 
 ```
 for each column c:
     I''[row, c] = I'[row, c] - (mean(I'[:, c]) - mean(I'))
 ```
 
-The default path instead splits the image into a few row bands and, in
+The optional `residual_stripe` filter (off by default, since the shutter
+NUC already removes per-pixel offsets) splits the image into a few row
+bands and, in
 each band, subtracts only the high-pass part of the column means: the
 column-mean curve is smoothed with a short Gaussian, and only
 `mean - smooth(mean)` is removed. Large-scale horizontal structure stays;
-narrow fixed-pattern stripes are reduced.
+narrow fixed-pattern stripes are reduced. Because it works in bands, a
+warm object can show small steps at the band edges, which is why it is
+opt-in.
 
 The shutter stack used to build the offset map is averaged over about
 32 frames held for around 1.8 s, so temporal noise is less likely to
@@ -155,7 +162,7 @@ The float image is then enlarged (bicubic, typically 4x) and only after
 that is the tone curve and the colour palette applied, so the palette is
 sampled at display resolution rather than stretched from 256 x 192.
 
-The Stage 1 path (simple 1st/99th percentile stretch) remains available.
+A simple 1st/99th percentile stretch remains available.
 
 ## Detail enhancement
 
@@ -171,7 +178,7 @@ I_s = I + a * (I - blur(I))
 
 For display, the 8-bit gray image is enlarged with bicubic (Catmull-Rom)
 interpolation, then the colour palette is applied. Nearest-neighbour
-enlargement from Stage 1 remains as an option.
+enlargement remains as an option.
 
 ## Palettes
 

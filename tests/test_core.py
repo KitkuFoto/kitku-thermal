@@ -20,10 +20,7 @@ def _probe_dir() -> Path:
     if env:
         return Path(env)
     here = Path(__file__).resolve()
-    candidates = [
-        here.parents[1].parent / "probe",
-        here.parents[2],
-    ]
+    candidates = [here.parent / "data"]
     for path in candidates:
         if (path / "msmf_f00_u16.npy").is_file():
             return path
