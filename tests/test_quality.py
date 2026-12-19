@@ -126,6 +126,33 @@ class NucMapTests(unittest.TestCase):
         self.assertFalse(bool(ref.bad_pixels.all()))
         self.assertLessEqual(float(ref.bad_pixels.mean()), 0.01)
 
+    def test_quantized_shutter_stack_flags_only_real_defects(self) -> None:
+        # Integer counts, low noise, column FPN and a slow drift, like a short
+        # real shutter stack. Only the planted defects may be marked.
+        rng = np.random.default_rng(7)
+        h, w, n = 192, 256, 32
+        fpn = rng.normal(0.0, 300.0, (1, w)) + rng.normal(0.0, 40.0, (h, w))
+        drift = np.linspace(0.0, 25.0, n)[:, None, None]
+        stack = np.round(6000.0 + fpn[None] + drift + rng.normal(0.0, 1.2, (n, h, w)))
+        stack[:, 10, 20] = 6000.0  # stuck
+        stack[:, 100, 200] += 4000.0  # hot
+        mask = find_bad_pixels(stack)
+        self.assertTrue(mask[10, 20])
+        self.assertTrue(mask[100, 200])
+        self.assertLess(float(mask.mean()), 0.001)
+
+    def test_isolated_bad_block_is_left_without_warning(self) -> None:
+        import warnings
+
+        image = np.arange(36, dtype=np.float64).reshape(6, 6)
+        mask = np.zeros((6, 6), dtype=bool)
+        mask[1:4, 1:4] = True
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = replace_bad_pixels(image, mask)
+        self.assertEqual(out[2, 2], image[2, 2])
+        self.assertNotEqual(out[1, 1], image[1, 1])
+
     def test_nuc_due_interval_and_min(self) -> None:
         cfg = AutoNucConfig(interval_s=10.0, min_interval_s=4.0, drift_enabled=False)
         self.assertEqual(nuc_due(cfg, 1.0, None), "missing")

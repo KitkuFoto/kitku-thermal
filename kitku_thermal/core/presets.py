@@ -55,7 +55,7 @@ def stage2_options(palette: str, scale: int) -> RenderOptions:
 def stage3_options(palette: str, scale: int) -> RenderOptions:
     return RenderOptions(
         column_offset=False,
-        residual_stripe=True,
+        residual_stripe=False,
         residual_stripe_sigma=3.0,
         residual_stripe_bands=4,
         replace_bad=True,
@@ -98,7 +98,7 @@ def sharpness_options(name: str, palette: str, scale: int) -> RenderOptions:
     if name == "sharp":
         return RenderOptions(
             column_offset=False,
-            residual_stripe=True,
+            residual_stripe=False,
             residual_stripe_sigma=2.5,
             residual_stripe_bands=4,
             replace_bad=True,
@@ -133,7 +133,7 @@ def sharpness_options(name: str, palette: str, scale: int) -> RenderOptions:
         )
     return RenderOptions(
         column_offset=False,
-        residual_stripe=True,
+        residual_stripe=False,
         residual_stripe_sigma=2.5,
         residual_stripe_bands=4,
         replace_bad=True,

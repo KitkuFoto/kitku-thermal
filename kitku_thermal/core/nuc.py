@@ -100,31 +100,47 @@ def apply_residual_stripes(image, sigma: float = 3.0, row_bands: int = 4) -> np.
 
 def find_bad_pixels(
     stack: np.ndarray,
-    std_ratio: float = 0.18,
-    deviant_sigma: float = 5.0,
+    stuck_fraction: float = 0.9,
+    deviant_sigma: float = 8.0,
+    min_frames_for_stuck: int = 8,
 ) -> np.ndarray:
-    """Mark stuck (low variance) or spatially deviant pixels in a shutter stack."""
+    """Mark stuck or spatially deviant pixels in a shutter stack.
+
+    Stuck: the reading does not change between consecutive frames in at
+    least ``stuck_fraction`` of the steps. A live pixel with a few counts of
+    noise almost never repeats the exact value that often, while a spread
+    test (pixel std vs. the median std) is thrown off by the shutter
+    settling and by integer quantisation on short stacks. Stacks shorter
+    than ``min_frames_for_stuck`` skip this test.
+
+    Deviant: the mean map differs from its 3x3 neighbourhood median by more
+    than ``deviant_sigma`` robust (MAD) spreads.
+    """
     if stack.ndim != 3 or stack.shape[0] < 2:
         raise ValueError("need a stack of at least two frames")
-    mean = stack.mean(axis=0)
-    std = stack.std(axis=0)
-    med_std = float(np.median(std))
-    # A stack of identical frames has ~0 temporal std everywhere; that is
-    # not evidence that every pixel is stuck.
-    if med_std < 1e-3:
-        stuck = np.zeros(std.shape, dtype=bool)
+    data = np.asarray(stack, dtype=np.float64)
+    mean = data.mean(axis=0)
+    if data.shape[0] >= min_frames_for_stuck:
+        steps = np.diff(data, axis=0)
+        frozen = np.mean(np.abs(steps) < 0.5, axis=0)
+        # A stack of identical frames is a capture problem, not a sensor
+        # where every pixel is stuck.
+        if float(np.median(frozen)) >= stuck_fraction:
+            stuck = np.zeros(mean.shape, dtype=bool)
+        else:
+            stuck = frozen >= stuck_fraction
     else:
-        stuck = std < (std_ratio * med_std)
-    # 3x3 median of the mean map, ignoring the centre, for spatial outliers.
+        stuck = np.zeros(mean.shape, dtype=bool)
     padded = np.pad(mean, 1, mode="edge")
     tiles = np.stack(
         [padded[dy : dy + mean.shape[0], dx : dx + mean.shape[1]] for dy in range(3) for dx in range(3)],
         axis=0,
     )
     neighbour = np.median(np.delete(tiles, 4, axis=0), axis=0)
-    residual = np.abs(mean - neighbour)
-    spread = float(np.median(residual)) * 1.4826  # MAD to sigma, roughly
-    deviant = residual > (deviant_sigma * max(spread, 1e-3))
+    residual = mean - neighbour
+    centre = float(np.median(residual))
+    spread = float(np.median(np.abs(residual - centre))) * 1.4826
+    deviant = np.abs(residual - centre) > (deviant_sigma * max(spread, 1e-3))
     return stuck | deviant
 
 
@@ -149,10 +165,11 @@ def replace_bad_pixels(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
         [~pad_mask[rows + dy, cols + dx] for dy in range(3) for dx in range(3)],
         axis=0,
     )
-    filled = np.nanmedian(np.where(valid, tiles, np.nan), axis=0)
+    ok = valid.any(axis=0)
     out = img.copy()
-    ok = np.isfinite(filled)
-    out[rows[ok], cols[ok]] = filled[ok]
+    if ok.any():
+        filled = np.nanmedian(np.where(valid[:, ok], tiles[:, ok], np.nan), axis=0)
+        out[rows[ok], cols[ok]] = filled
     return out
 
 
