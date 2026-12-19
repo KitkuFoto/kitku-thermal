@@ -28,6 +28,14 @@ def _parse_vid_pid(device_id: str) -> tuple[str, str]:
 
 
 def list_dshow_devices() -> list[dict[str, Any]]:
+    """Friendly names in DirectShow index order; empty if enumeration fails."""
+    try:
+        return _list_dshow_devices()
+    except Exception:
+        return []
+
+
+def _list_dshow_devices() -> list[dict[str, Any]]:
     """Friendly names in DirectShow index order, via the system device enumerator."""
     if sys.platform != "win32":
         return []
@@ -58,7 +66,7 @@ def list_dshow_devices() -> list[dict[str, Any]]:
         data4 = bytes.fromhex(t[3] + t[4])
         return GUID(int(t[0], 16), int(t[1], 16), int(t[2], 16), (ctypes.c_ubyte * 8).from_buffer_copy(data4))
 
-    CLSID_SystemDeviceEnum = guid("62BE5F48-8E3A-4B4D-9CFA-4945D6D76B11")
+    CLSID_SystemDeviceEnum = guid("62BE5D10-60EB-11D0-BD3B-00A0C911CE86")
     CLSID_VideoInputDeviceCategory = guid("860BB310-5D01-11d0-BD3B-00A0C911CE86")
     IID_ICreateDevEnum = guid("29840822-5B84-11D0-BD3B-00A0C911CE86")
     IID_IEnumMoniker = guid("00000102-0000-0000-C000-000000000046")
@@ -76,12 +84,15 @@ def list_dshow_devices() -> list[dict[str, Any]]:
     CoCreateInstance.restype = HRESULT
 
     def vt(obj, index):
-        vtbl = ctypes.cast(c_void_p(obj), POINTER(c_void_p)).contents
+        vtbl = ctypes.cast(c_void_p(obj), POINTER(c_void_p))[0]
         return ctypes.cast(c_void_p(vtbl), POINTER(c_void_p))[index]
 
     devices: list[dict[str, Any]] = []
     enum_ptr = c_void_p()
-    hr = CoCreateInstance(byref(CLSID_SystemDeviceEnum), None, 1, byref(IID_ICreateDevEnum), byref(enum_ptr))
+    try:
+        hr = CoCreateInstance(byref(CLSID_SystemDeviceEnum), None, 1, byref(IID_ICreateDevEnum), byref(enum_ptr))
+    except OSError:
+        return []
     if hr != 0 or not enum_ptr.value:
         return []
     try:
@@ -93,8 +104,8 @@ def list_dshow_devices() -> list[dict[str, Any]]:
             return []
         # IEnumMoniker::Next slot 3
         Next = WINFUNCTYPE(HRESULT, c_void_p, DWORD, POINTER(c_void_p), POINTER(DWORD))(vt(monikers.value, 3))
-        # IMoniker::BindToStorage is slot 8? IMoniker inherits IPersist(4 slots after IUnknown 3) - this is easy to get wrong.
-        # Use BindToStorage via slot: IUnknown(3) + IPersist(1) + IPersistStream(2) + BindToObject(1) = 7, BindToStorage = 8.
+        # IMoniker vtable: IUnknown 0-2, IPersist::GetClassID 3, IPersistStream 4-7
+        # (IsDirty, Load, Save, GetSizeMax), BindToObject 8, BindToStorage 9.
         index = 0
         while True:
             moniker = c_void_p()
@@ -106,7 +117,7 @@ def list_dshow_devices() -> list[dict[str, Any]]:
             try:
                 BindToStorage = WINFUNCTYPE(
                     HRESULT, c_void_p, c_void_p, c_void_p, POINTER(GUID), POINTER(c_void_p)
-                )(vt(moniker.value, 8))
+                )(vt(moniker.value, 9))
                 bag = c_void_p()
                 hr = BindToStorage(moniker.value, None, None, byref(IID_IPropertyBag), byref(bag))
                 if hr == 0 and bag.value:
@@ -119,6 +130,7 @@ def list_dshow_devices() -> list[dict[str, Any]]:
                             ("wReserved2", ctypes.c_ushort),
                             ("wReserved3", ctypes.c_ushort),
                             ("bstrVal", c_void_p),
+                            ("_pad", c_void_p),
                         ]
 
                     Read = WINFUNCTYPE(HRESULT, c_void_p, c_wchar_p, POINTER(VARIANT), c_void_p)(vt(bag.value, 3))
